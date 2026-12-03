@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 import fileops
 from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
+from shortcut_panel import ShortcutPanel
 from store import save_state
 from tabs import TabItem, TabStrip
 from tile import FolderTile, normalize_dir
@@ -63,6 +64,8 @@ class MainWindow(QMainWindow):
         self.default_view_mode = state.get("view_mode", "list")
         self._clipboard_paths: list[str] = []
         self._clipboard_cut = False
+        self._closed_workspaces: list[dict] = []
+        self._shortcut_panel: ShortcutPanel | None = None
         self.min_tile_width = int(state.get("min_tile_width", 340))
         self._max_cols = 1
         self._last_layout_key = None
@@ -202,6 +205,12 @@ class MainWindow(QMainWindow):
             self._sort_actions[(key, desc)] = action
         self.sort_btn.setMenu(self.sort_menu)
 
+        self.shortcut_btn = self._tool_button("?", "快捷键说明（鼠标移上去看）")
+        self.shortcut_btn.setFixedSize(24, 26)
+        self.shortcut_btn.setCursor(Qt.CursorShape.ArrowCursor)
+        self.shortcut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.shortcut_btn.installEventFilter(self)
+
         self.counter = QLabel("已打开 0 个文件夹", bar)
         self.counter.setObjectName("Counter")
 
@@ -215,6 +224,7 @@ class MainWindow(QMainWindow):
         tool_row.addSpacing(10)
         tool_row.addWidget(self.cols_btn)
         tool_row.addWidget(self.sort_btn)
+        tool_row.addWidget(self.shortcut_btn)
         tool_row.addStretch(1)
 
         bar_layout.addWidget(self.tool_scroll, 1)
@@ -289,8 +299,9 @@ class MainWindow(QMainWindow):
         def sc(seq: str, slot) -> None:
             QShortcut(QKeySequence(seq), self, activated=slot)
 
-        sc("Ctrl+T", self.add_folder_dialog)
-        sc("Ctrl+Shift+T", self.new_group_dialog)
+        sc("Ctrl+T", self.new_group_dialog)
+        sc("Ctrl+O", self.add_folder_dialog)
+        sc("Ctrl+Shift+T", self.reopen_last_closed_group)
         sc("Ctrl+W", self.close_active)
         sc("Ctrl+R", self.refresh_active)
         sc("Ctrl+Shift+R", self.refresh_all)
@@ -299,6 +310,8 @@ class MainWindow(QMainWindow):
         sc("Ctrl+Shift+Tab", self.prev_tab)
         sc("Alt+Left", lambda: self._active_call("go_back"))
         sc("Alt+Right", lambda: self._active_call("go_forward"))
+        sc("Alt+Up", lambda: self._active_call("go_up"))
+        sc("Alt+D", self.focus_active_address)
         sc("Ctrl+F", self.focus_active_filter)
         sc("Ctrl+L", self.focus_active_address)
         sc("F5", self.refresh_active)
@@ -530,9 +543,36 @@ class MainWindow(QMainWindow):
                 self._update_tab_tooltip(workspace)
                 self._schedule_save()
             else:
-                self._remove_workspace(self._ws_index, delete_tiles=False)
+                self._remove_workspace(self._ws_index, delete_tiles=False, remember=False)
 
-    def _remove_workspace(self, index: int, delete_tiles: bool = True) -> None:
+    def _workspace_snapshot(self, workspace: Workspace) -> dict:
+        tabs = [
+            {
+                "root": tile.root_path,
+                "path": tile.current_path,
+                "view_mode": tile.view_mode,
+            }
+            for tile in workspace.tiles
+        ]
+        seen = {os.path.normcase(tab["path"]) for tab in tabs}
+        for entry in workspace.unavailable:
+            key = self._tab_key(entry)
+            if key and key not in seen:
+                tabs.append(entry)
+                seen.add(key)
+        return {
+            "name": workspace.name,
+            "active": (
+                max(0, min(workspace.active, len(workspace.tiles) - 1))
+                if workspace.tiles
+                else 0
+            ),
+            "tabs": tabs,
+        }
+
+    def _remove_workspace(
+        self, index: int, delete_tiles: bool = True, remember: bool = True
+    ) -> None:
         if not (0 <= index < len(self.workspaces)):
             return
         workspace = self.workspaces[index]
@@ -540,6 +580,11 @@ class MainWindow(QMainWindow):
             if any(self._tile_busy(tile) for tile in workspace.tiles):
                 self.status.showMessage("该组有卡片正在复制/移动文件，请等完成后再关闭", 4000)
                 return
+            if remember:
+                snapshot = self._workspace_snapshot(workspace)
+                if snapshot["tabs"]:
+                    self._closed_workspaces.append(snapshot)
+                    self._closed_workspaces = self._closed_workspaces[-10:]
             for tile in list(workspace.tiles):
                 self.grid.removeWidget(tile)
                 tile.setParent(None)
@@ -590,6 +635,11 @@ class MainWindow(QMainWindow):
             self.status.showMessage("有组正在复制/移动文件，请等完成后再全部关闭", 4000)
             return
         for workspace in self.workspaces:
+            snapshot = self._workspace_snapshot(workspace)
+            if snapshot["tabs"]:
+                self._closed_workspaces.append(snapshot)
+        self._closed_workspaces = self._closed_workspaces[-10:]
+        for workspace in self.workspaces:
             for tile in list(workspace.tiles):
                 self.grid.removeWidget(tile)
                 tile.setParent(None)
@@ -604,6 +654,50 @@ class MainWindow(QMainWindow):
         self._update_counter()
         self._schedule_save()
         self.status.showMessage("已全部关闭，拖入文件夹或点击 ＋ 继续", 4000)
+
+    def reopen_last_closed_group(self) -> None:
+        if not self._closed_workspaces:
+            self.status.showMessage("没有可重新打开的组", 3000)
+            return
+        snapshot = self._closed_workspaces.pop()
+        entries = [e for e in snapshot.get("tabs", []) if isinstance(e, dict)]
+        paths: list[str] = []
+        missing: list[dict] = []
+        for entry in entries:
+            path = entry.get("path") or entry.get("root")
+            if isinstance(path, str) and os.path.isdir(path):
+                paths.append(path)
+            else:
+                missing.append(entry)
+        if not paths:
+            self.status.showMessage("上次关闭的组里的文件夹都不在了", 4000)
+            return
+        workspace = self.open_paths_as_new_group(snapshot.get("name", "组"), paths)
+        if workspace is None:
+            return
+        for entry in entries:
+            path = entry.get("path") or entry.get("root")
+            if not isinstance(path, str):
+                continue
+            key = os.path.normcase(path)
+            for tile in workspace.tiles:
+                if os.path.normcase(tile.root_path) == key:
+                    if entry.get("view_mode") in ("list", "details"):
+                        tile.set_view_mode(entry["view_mode"])
+                    break
+        for entry in missing:
+            key = self._tab_key(entry)
+            if key and all(self._tab_key(item) != key for item in workspace.unavailable):
+                workspace.unavailable.append(entry)
+        try:
+            active = int(snapshot.get("active", 0) or 0)
+        except (TypeError, ValueError):
+            active = 0
+        if workspace.tiles:
+            workspace.active = max(0, min(active, len(workspace.tiles) - 1))
+            self._set_active(workspace.active, scroll=False)
+        self._update_tab_tooltip(workspace)
+        self.status.showMessage(f"已重新打开「{workspace.name}」", 3000)
 
     # ================================================================== 激活
     def _on_group_tab_activated(self, item: TabItem) -> None:
@@ -935,7 +1029,7 @@ class MainWindow(QMainWindow):
         ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         if key == Qt.Key.Key_Backspace and not ctrl and not shift:
-            self._active_call("go_up")
+            self._active_call("go_back")
             event.accept()
             return
         if ctrl and shift and key == Qt.Key.Key_V:
@@ -962,10 +1056,27 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
+        if self._shortcut_panel is not None:
+            self._shortcut_panel.hide()
         super().resizeEvent(event)
         self._schedule_reflow()
 
+    def changeEvent(self, event) -> None:  # noqa: N802
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            if self._shortcut_panel is not None:
+                self._shortcut_panel.hide()
+        super().changeEvent(event)
+
     def eventFilter(self, obj, event):  # noqa: N802
+        if obj is getattr(self, "shortcut_btn", None):
+            if event.type() == QEvent.Type.Enter:
+                if self._shortcut_panel is None:
+                    self._shortcut_panel = ShortcutPanel(self)
+                self._shortcut_panel.show_below(self.shortcut_btn)
+            elif event.type() == QEvent.Type.Leave:
+                if self._shortcut_panel is not None:
+                    self._shortcut_panel.hide()
+            return False
         if obj is getattr(self, "_content_viewport", None) and event.type() == QEvent.Type.Resize:
             self._schedule_reflow()
         if obj is getattr(self, "_tool_viewport", None) and event.type() == QEvent.Type.Wheel:

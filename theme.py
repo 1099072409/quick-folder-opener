@@ -111,6 +111,22 @@ QLineEdit#TileFilter {
 QLineEdit#TileFilter:hover { border-color: #3d3d3d; }
 QLineEdit#TileFilter:focus { border-color: __ACCENT__; background: #1f1f1f; }
 
+/* ---------- 快捷键浮层 ---------- */
+QFrame#ShortcutPanel {
+    background: #1f1f1f;
+    border: 1px solid #3d3d3d;
+    border-radius: 10px;
+}
+QLabel#ShortcutTitle { color: #f0f0f0; font-size: 10pt; font-weight: 600; }
+QLabel#ShortcutSection { color: __ACCENT__; font-size: 8pt; padding-top: 4px; }
+QLabel#ShortcutKey {
+    color: #dcdcdc;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 9pt;
+}
+QLabel#ShortcutAction { color: #a9a9a9; font-size: 9pt; }
+QLabel#ShortcutNote { color: #7d7d7d; font-size: 8pt; }
+
 /* ---------- 地址栏 ---------- */
 QFrame#PathBar {
     background: #1d1d1d;
