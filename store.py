@@ -1,0 +1,89 @@
+"""会话状态持久化：记住打开了哪些文件夹、窗口位置与视图模式。"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+DATA_DIR = APP_DIR / "userdata"
+STATE_FILE = DATA_DIR / "state.json"
+
+DEFAULT_STATE = {
+    "folders": [],
+    "active": 0,
+    "mode": "tile",          # tile = 平铺网格, single = 单页
+    "layout_cols": 0,        # 0 = 按窗口宽度自动；1-4 = 锁定列数
+    "groups": [],            # 常用组合：[{"name": ..., "folders": [...]}]
+    "group_replace": False,  # 打开组合前是否先关闭当前文件夹
+    "tabs": [],              # 上次每张卡片的位置：[{"root": ..., "path": ...}]
+    "sort_key": "name",      # name | date
+    "sort_desc": False,
+    "view_mode": "list",     # list | details（新标签默认视图）
+    "min_tile_width": 340,   # 平铺时单块最小宽度（决定列数）
+    "geometry": "",          # 窗口几何，base64(saveGeometry)
+    "maximized": False,
+}
+
+
+def _as_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def load_state() -> dict:
+    state = dict(DEFAULT_STATE)
+    try:
+        if STATE_FILE.is_file():
+            with open(STATE_FILE, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                for key in DEFAULT_STATE:
+                    if key in raw:
+                        state[key] = raw[key]
+    except Exception:
+        # 状态文件损坏时静默回退到默认值，不影响启动
+        pass
+    for key in ("folders", "groups", "tabs"):
+        if not isinstance(state.get(key), list):
+            state[key] = []
+    state["folders"] = [p for p in state["folders"] if isinstance(p, str)]
+
+    if state.get("mode") not in ("tile", "single"):
+        state["mode"] = "tile"
+
+    for key, fallback in (("active", 0), ("layout_cols", 0), ("min_tile_width", 340)):
+        try:
+            state[key] = int(state.get(key) if state.get(key) is not None else fallback)
+        except (TypeError, ValueError):
+            state[key] = fallback
+    state["active"] = max(0, state["active"])
+    state["layout_cols"] = max(0, min(4, state["layout_cols"]))
+    state["min_tile_width"] = max(220, min(900, state["min_tile_width"]))
+
+    if state.get("sort_key") not in ("name", "date"):
+        state["sort_key"] = "name"
+    state["sort_desc"] = _as_bool(state.get("sort_desc"))
+    if state.get("view_mode") not in ("list", "details"):
+        state["view_mode"] = "list"
+    state["group_replace"] = _as_bool(state.get("group_replace"))
+    state["maximized"] = _as_bool(state.get("maximized"))
+    if not isinstance(state.get("geometry"), str):
+        state["geometry"] = ""
+    return state
+
+
+def save_state(state: dict) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(DATA_DIR), suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATE_FILE)
+    except Exception:
+        pass

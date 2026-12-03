@@ -1,0 +1,556 @@
+"""文件夹卡片：地址栏 + 导航历史 + 筛选/排序 + 列表/详情 + 文件操作入口。"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import icons
+from fileops import format_size, selected_summary
+from pathbar import PathBar
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QModelIndex,
+    QPoint,
+    QSize,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QFileSystemModel,
+    QFrame,
+    QHeaderView,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QStackedLayout,
+    QToolButton,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+def open_in_explorer(path: str) -> None:
+    try:
+        if sys.platform.startswith("win"):
+            subprocess.Popen(["explorer", os.path.normpath(path)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", path])
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(path) or path])
+    except Exception:
+        pass
+
+
+def open_with_default(path: str) -> None:
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(path)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+    except Exception:
+        pass
+
+
+def normalize_dir(path: str) -> str:
+    p = Path(path).expanduser()
+    try:
+        p = p.resolve()
+    except Exception:
+        p = Path(os.path.abspath(str(p)))
+    text = str(p)
+    if len(text) > 3 and text.endswith(("\\", "/")):
+        text = text.rstrip("\\/")
+    return text
+
+
+def dir_display_name(path: str) -> str:
+    p = Path(path)
+    return p.name or p.anchor.rstrip("\\/") or path
+
+
+class FileSortProxy(QSortFilterProxyModel):
+    """目录永远在前，组内按名称/修改日期排序。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._key = "name"
+        self._desc = False
+        self.setDynamicSortFilter(True)
+
+    def set_sort(self, key: str, desc: bool) -> None:
+        self._key = key if key in ("name", "date") else "name"
+        self._desc = bool(desc)
+        self.invalidate()
+        self.sort(0, Qt.SortOrder.AscendingOrder)
+
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = int(Qt.ItemDataRole.DisplayRole)):  # noqa: N802
+        if orientation == Qt.Orientation.Horizontal and role == int(Qt.ItemDataRole.DisplayRole):
+            labels = ("名称", "大小", "类型", "修改日期")
+            if 0 <= section < len(labels):
+                return labels[section]
+        return super().headerData(section, orientation, role)
+
+    def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:  # noqa: N802
+        model = self.sourceModel()
+        left_dir = model.isDir(left)
+        right_dir = model.isDir(right)
+        if left_dir != right_dir:
+            return left_dir
+        if self._key == "date":
+            left_time = model.fileInfo(left).lastModified()
+            right_time = model.fileInfo(right).lastModified()
+            if left_time != right_time:
+                return left_time > right_time if self._desc else left_time < right_time
+        left_name = model.fileName(left).lower()
+        right_name = model.fileName(right).lower()
+        if left_name == right_name:
+            return False
+        return left_name > right_name if self._desc else left_name < right_name
+
+
+class FolderTile(QFrame):
+    closeRequested = Signal(object)
+    activated = Signal(object)
+    pathChanged = Signal(object)
+    operationRequested = Signal(str)
+    sortRequested = Signal(str, bool)
+    viewModeChanged = Signal(object, str)
+    notice = Signal(str)
+
+    def __init__(
+        self,
+        path: str,
+        model: QFileSystemModel,
+        parent: QWidget | None = None,
+        sort_key: str = "name",
+        sort_desc: bool = False,
+        view_mode: str = "list",
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("FolderTile")
+        self.setProperty("active", False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_background_menu)
+
+        self.root_path = normalize_dir(path)
+        self.current_path = self.root_path
+        self._model = model
+        self._proxy = FileSortProxy(self)
+        self._proxy.setSourceModel(model)
+        self._proxy.set_sort(sort_key, sort_desc)
+        self._history: list[str] = [self.root_path]
+        self._hist_index = 0
+        self.view_mode = view_mode if view_mode in ("list", "details") else "list"
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(5)
+
+        # ---------- 头部：导航 + 地址栏 ----------
+        header = QWidget(self)
+        header.setObjectName("TileHeader")
+        head = QHBoxLayout(header)
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(3)
+
+        self.back_btn = self._nav_button(icons.back_icon(), "后退（Alt+←）", self.go_back)
+        self.fwd_btn = self._nav_button(icons.forward_icon(), "前进（Alt+→）", self.go_forward)
+        self.up_btn = self._nav_button(icons.up_icon(), "上一级（Backspace）", self.go_up)
+
+        self.path_bar = PathBar(self.current_path)
+        self.path_bar.navigateRequested.connect(self.navigate)
+        self.path_bar.invalidPath.connect(lambda p: self.notice.emit(f"路径不存在：{p}"))
+        self.path_bar.activated.connect(lambda: self.activated.emit(self))
+
+        self.view_btn = self._nav_button(
+            icons.list_icon() if self.view_mode == "list" else icons.details_icon(),
+            "切换 列表 / 详情视图",
+            self.toggle_view,
+        )
+        self.refresh_btn = self._nav_button(icons.refresh_icon(), "刷新（F5）", self.refresh)
+        self.refresh_btn.setIconSize(QSize(15, 15))
+        self.close_btn = self._nav_button(icons.close_icon(), "移除此文件夹", self._emit_close)
+        self.close_btn.setIconSize(QSize(14, 14))
+
+        head.addWidget(self.back_btn)
+        head.addWidget(self.fwd_btn)
+        head.addWidget(self.up_btn)
+        head.addWidget(self.path_bar, 1)
+        head.addWidget(self.view_btn)
+        head.addWidget(self.refresh_btn)
+        head.addWidget(self.close_btn)
+
+        # ---------- 筛选框 ----------
+        self.filter_edit = QLineEdit(self)
+        self.filter_edit.setObjectName("TileFilter")
+        self.filter_edit.setPlaceholderText("筛选当前文件夹…")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.setFixedHeight(24)
+        self.filter_edit.textChanged.connect(self._on_filter_changed)
+
+        # ---------- 文件列表（QTreeView 同时承担列表/详情） ----------
+        self.view = QTableView(self)
+        self.view.setObjectName("FileView")
+        self.view.setModel(self._proxy)
+        self.view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.view.setDragEnabled(False)
+        self.view.setAcceptDrops(False)
+        self.view.setDropIndicatorShown(False)
+        self.view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.view.setIconSize(QSize(17, 17))
+        self.view.setSortingEnabled(False)
+        self.view.setFrameShape(QFrame.Shape.NoFrame)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.view.doubleClicked.connect(self._on_item_activated)
+        self.view.customContextMenuRequested.connect(self._show_item_menu)
+        self.view.clicked.connect(lambda _idx: self.activated.emit(self))
+        self.view.selectionModel().selectionChanged.connect(self._update_status)
+
+        self._header = self.view.horizontalHeader()
+        self._header.setStretchLastSection(False)
+        self._header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            self._header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+        self.view.setColumnWidth(1, 75)
+        self.view.setColumnWidth(2, 90)
+        self.view.setColumnWidth(3, 125)
+        self.view.verticalHeader().setVisible(False)
+        self.view.verticalHeader().setDefaultSectionSize(0)
+        self._header.sectionClicked.connect(self._on_header_clicked)
+
+        self.empty_label = QLabel("此文件夹为空", self)
+        self.empty_label.setObjectName("TileEmpty")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._stack_host = QWidget(self)
+        self._stack = QStackedLayout(self._stack_host)
+        self._stack.setContentsMargins(0, 0, 0, 0)
+        self._stack.addWidget(self.view)
+        self._stack.addWidget(self.empty_label)
+
+        # ---------- 卡片底部状态栏 ----------
+        self.status_label = QLabel("0 项", self)
+        self.status_label.setObjectName("TileStatus")
+
+        root.addWidget(header)
+        root.addWidget(self.filter_edit)
+        root.addWidget(self._stack_host, 1)
+        root.addWidget(self.status_label)
+
+        for widget in (header, self.path_bar, self.status_label):
+            widget.installEventFilter(self)
+
+        self._model.directoryLoaded.connect(self._on_directory_loaded)
+        self._model.rowsInserted.connect(self._on_rows_changed)
+        self._model.rowsRemoved.connect(self._on_rows_changed)
+
+        self._empty_timer = QTimer(self)
+        self._empty_timer.setSingleShot(True)
+        self._empty_timer.setInterval(120)
+        self._empty_timer.timeout.connect(self._update_empty_hint)
+
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(150)
+        self._filter_timer.timeout.connect(self._apply_filter)
+
+        self._apply_view_mode()
+        self.navigate(self.root_path, emit=False)
+
+    # ------------------------------------------------------------------ 构建
+    def _nav_button(self, icon, tip: str, slot) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setObjectName("TileBtn")
+        btn.setIcon(icon)
+        btn.setIconSize(QSize(16, 16))
+        btn.setFixedSize(22, 22)
+        btn.setToolTip(tip)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(slot)
+        return btn
+
+    def _emit_close(self) -> None:
+        self.closeRequested.emit(self)
+
+    def set_active(self, active: bool) -> None:
+        if self.property("active") == active:
+            return
+        self.setProperty("active", active)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if event.type() == event.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self.activated.emit(self)
+        return super().eventFilter(obj, event)
+
+    # ------------------------------------------------------------------ 视图
+    def _apply_view_mode(self) -> None:
+        details = self.view_mode == "details"
+        self._header.setVisible(details)
+        for column in (1, 3):
+            self.view.setColumnHidden(column, not details)
+        self.view.setColumnHidden(2, True)  # 类型列在窄卡片里太挤，默认隐藏
+        self.view_btn.setIcon(icons.details_icon() if details else icons.list_icon())
+        self.view_btn.setToolTip(
+            "当前：详情视图（点击切列表）" if details else "当前：列表视图（点击切详情）"
+        )
+
+    def set_view_mode(self, mode: str) -> None:
+        self.view_mode = mode if mode in ("list", "details") else "list"
+        self._apply_view_mode()
+
+    def toggle_view(self) -> None:
+        self.set_view_mode("details" if self.view_mode == "list" else "list")
+        self.viewModeChanged.emit(self, self.view_mode)
+
+    def _on_header_clicked(self, column: int) -> None:
+        if column == 0:
+            self.sortRequested.emit("name", False)
+        elif column == 3:
+            self.sortRequested.emit("date", True)
+
+    # ------------------------------------------------------------------ 导航
+    def navigate(self, path: str, emit: bool = True, record: bool = True) -> None:
+        target = normalize_dir(path)
+        if not os.path.isdir(target):
+            return
+        index = self._model.index(target)
+        if not index.isValid():
+            return
+        self.current_path = target
+        self.view.setRootIndex(self._proxy.mapFromSource(index))
+        self.view.scrollToTop()
+        if record:
+            self._history = self._history[: self._hist_index + 1]
+            if not self._history or self._history[-1] != target:
+                self._history.append(target)
+            self._hist_index = len(self._history) - 1
+        self._update_header()
+        self._empty_timer.start()
+        self._filter_timer.start()
+        self.pathChanged.emit(self)
+        if emit:
+            self.activated.emit(self)
+
+    def go_back(self) -> None:
+        if self._hist_index > 0:
+            self._hist_index -= 1
+            self.navigate(self._history[self._hist_index], record=False)
+
+    def go_forward(self) -> None:
+        if self._hist_index < len(self._history) - 1:
+            self._hist_index += 1
+            self.navigate(self._history[self._hist_index], record=False)
+
+    def go_up(self) -> None:
+        parent = os.path.dirname(self.current_path.rstrip("\\/"))
+        if parent and parent != self.current_path:
+            self.navigate(parent)
+
+    def refresh(self) -> None:
+        self._model.setRootPath(self.current_path)
+        self.view.setRootIndex(self._proxy.mapFromSource(self._model.index(self.current_path)))
+        self._empty_timer.start()
+        self._filter_timer.start()
+
+    def _update_header(self) -> None:
+        self.path_bar.set_path(self.current_path)
+        self.back_btn.setEnabled(self._hist_index > 0)
+        self.fwd_btn.setEnabled(self._hist_index < len(self._history) - 1)
+        self.up_btn.setEnabled(bool(os.path.dirname(self.current_path.rstrip("\\/"))))
+
+    def focus_address(self) -> None:
+        self.path_bar.focus_address()
+
+    # ------------------------------------------------------------------ 选择
+    def selected_paths(self) -> list[str]:
+        paths: list[str] = []
+        seen: set[str] = set()
+        for index in self.view.selectionModel().selectedRows(0):
+            path = self._model.filePath(self._proxy.mapToSource(index))
+            key = os.path.normcase(path)
+            if path and key not in seen:
+                seen.add(key)
+                paths.append(path)
+        return paths
+
+    def select_paths(self, paths: list[str]) -> None:
+        targets = {os.path.normcase(p) for p in paths}
+        if not targets:
+            return
+        self.view.clearSelection()
+        root = self.view.rootIndex()
+        for row in range(self._proxy.rowCount(root)):
+            index = self._proxy.index(row, 0, root)
+            path = self._model.filePath(self._proxy.mapToSource(index))
+            if os.path.normcase(path) in targets:
+                self.view.selectionModel().select(
+                    index,
+                    QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+                )
+                self.view.scrollTo(index)
+
+    # ------------------------------------------------------------------ 筛选/排序
+    def set_sort(self, key: str, desc: bool) -> None:
+        self._proxy.set_sort(key, desc)
+        self._filter_timer.start()
+
+    def _on_filter_changed(self, _text: str) -> None:
+        self._filter_timer.start()
+
+    def _apply_filter(self) -> None:
+        text = self.filter_edit.text().strip().lower()
+        root = self.view.rootIndex()
+        try:
+            rows = self._proxy.rowCount(root)
+        except Exception:
+            return
+        if rows > 30000:
+            return
+        for row in range(rows):
+            if not text:
+                self.view.setRowHidden(row, False)
+                continue
+            name = str(self._proxy.index(row, 0, root).data() or "").lower()
+            self.view.setRowHidden(row, text not in name)
+        self._empty_timer.start()
+        self._update_status()
+
+    def _on_rows_changed(self, *_args) -> None:
+        if self.filter_edit.text().strip():
+            self._filter_timer.start()
+        self._empty_timer.start()
+        self._update_status()
+
+    def _on_directory_loaded(self, path: str) -> None:
+        if os.path.normcase(path) == os.path.normcase(self.current_path):
+            self._empty_timer.start()
+            self._filter_timer.start()
+
+    def _visible_row_count(self) -> int:
+        total = self._proxy.rowCount(self.view.rootIndex())
+        hidden = sum(1 for row in range(total) if self.view.isRowHidden(row))
+        return max(0, total - hidden)
+
+    def _update_empty_hint(self) -> None:
+        try:
+            rows = self._visible_row_count()
+            total = self._proxy.rowCount(self.view.rootIndex())
+        except Exception:
+            rows, total = 1, 1
+        if total == 0:
+            self.empty_label.setText("此文件夹为空")
+            self._stack.setCurrentIndex(1)
+        elif rows == 0:
+            self.empty_label.setText("没有匹配的项目")
+            self._stack.setCurrentIndex(1)
+        else:
+            self._stack.setCurrentIndex(0)
+
+    def _update_status(self, *_args) -> None:
+        try:
+            visible = self._visible_row_count()
+            total = self._proxy.rowCount(self.view.rootIndex())
+        except Exception:
+            visible, total = 0, 0
+        selected = self.selected_paths()
+        text = f"{visible} 项" if visible == total else f"{visible} / {total} 项"
+        if selected:
+            _count, size = selected_summary(selected)
+            text += f" · 已选 {len(selected)} 项 · {format_size(size)}"
+        self.status_label.setText(text)
+
+    # ------------------------------------------------------------------ 操作
+    def _on_item_activated(self, index: QModelIndex) -> None:
+        path = self._model.filePath(self._proxy.mapToSource(index))
+        if not path:
+            return
+        if os.path.isdir(path):
+            self.navigate(path)
+        else:
+            open_with_default(path)
+
+    def _show_item_menu(self, pos: QPoint) -> None:
+        self.activated.emit(self)
+        index = self.view.indexAt(pos)
+        if index.isValid() and index not in self.view.selectionModel().selectedIndexes():
+            self.view.clearSelection()
+            self.view.selectionModel().select(
+                index,
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        self._show_menu(self.view.viewport().mapToGlobal(pos), self.selected_paths())
+
+    def _show_background_menu(self, pos: QPoint) -> None:
+        self.activated.emit(self)
+        self._show_menu(self.mapToGlobal(pos), [])
+
+    def _show_menu(self, global_pos: QPoint, paths: list[str]) -> None:
+        menu = QMenu(self)
+        if paths:
+            first = paths[0]
+            is_dir = os.path.isdir(first)
+            open_action = QAction("打开" if is_dir else "用默认程序打开", menu)
+            open_action.triggered.connect(lambda: open_with_default(first))
+            reveal_action = QAction("在资源管理器中显示", menu)
+            reveal_action.triggered.connect(lambda: open_in_explorer(first))
+            copy_path_action = QAction("复制路径", menu)
+            copy_path_action.triggered.connect(lambda: QApplication.clipboard().setText(first))
+            menu.addAction(open_action)
+            menu.addAction(reveal_action)
+            menu.addAction(copy_path_action)
+            menu.addSeparator()
+            for label, operation in (
+                ("剪切　Ctrl+X", "cut"),
+                ("复制　Ctrl+C", "copy"),
+                ("重命名　F2", "rename"),
+                ("删除到回收站　Delete", "delete"),
+                ("属性　Alt+Enter", "properties"),
+            ):
+                action = QAction(label, menu)
+                action.setEnabled(operation != "rename" or len(paths) == 1)
+                action.triggered.connect(
+                    lambda _checked=False, op=operation: self.operationRequested.emit(op)
+                )
+                menu.addAction(action)
+            menu.addSeparator()
+        else:
+            for label, operation in (
+                ("新建文件夹　Ctrl+Shift+N", "new_folder"),
+                ("粘贴　Ctrl+V", "paste"),
+            ):
+                action = QAction(label, menu)
+                action.triggered.connect(
+                    lambda _checked=False, op=operation: self.operationRequested.emit(op)
+                )
+                menu.addAction(action)
+            menu.addSeparator()
+
+        for label, slot in (
+            ("刷新　F5", self.refresh),
+            ("在资源管理器中打开此目录", lambda: open_in_explorer(self.current_path)),
+            ("复制当前目录路径", lambda: QApplication.clipboard().setText(self.current_path)),
+            ("清除筛选", self.filter_edit.clear),
+        ):
+            menu.addAction(label, slot)
+        menu.addSeparator()
+        menu.addAction("移除此文件夹", self._emit_close)
+        menu.exec(global_pos)

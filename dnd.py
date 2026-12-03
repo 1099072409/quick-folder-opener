@@ -1,0 +1,271 @@
+"""卡片间拖拽：把一个卡片里的文件/文件夹拖到另一个卡片。
+
+规则：
+- 卡片之间拖：默认复制，按住 Shift = 移动；
+- 拖到某个文件夹行上 = 放进那个子文件夹，否则放进当前目录；
+- 从资源管理器拖**文件夹**进来 = 直接开成新标签（不复制），按住 Ctrl 才复制到当前卡片；
+- 从资源管理器拖**文件**进来 = 复制到当前卡片（Shift = 移动）。
+
+复制/移动放在后台线程执行，避免大文件夹把界面卡死；期间显示忙碌进度框。
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+
+from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
+from PySide6.QtWidgets import QAbstractItemView, QProgressDialog
+
+import fileops
+
+
+class _TransferWorker(QThread):
+    done = Signal(object)
+
+    def __init__(self, paths: list[str], target: str, move: bool, parent=None) -> None:
+        super().__init__(parent)
+        self.paths = list(paths)
+        self.target = target
+        self.move = move
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            result = fileops.paste_paths(
+                self.paths,
+                self.target,
+                cut=self.move,
+                should_cancel=self._cancel_event.is_set,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result = {
+                "copied": 0,
+                "moved": 0,
+                "errors": [str(exc)],
+                "mapping": {},
+                "cancelled": False,
+            }
+        self.done.emit(result)
+
+
+class PaneDropFilter(QObject):
+    def __init__(self, window, tile) -> None:
+        super().__init__(tile)
+        self.window = window
+        self.tile = tile
+        self._worker: _TransferWorker | None = None
+        self._progress: QProgressDialog | None = None
+
+    # ------------------------------------------------------------------ 工具
+    @staticmethod
+    def _paths(mime) -> list[str]:
+        if not mime.hasUrls():
+            return []
+        return [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+
+    @staticmethod
+    def _action(event) -> Qt.DropAction:
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            return Qt.DropAction.MoveAction
+        return Qt.DropAction.CopyAction
+
+    def _target_dir(self, pos) -> str:
+        view = self.tile.view
+        index = view.indexAt(pos)
+        if index.isValid():
+            source = self.tile._proxy.mapToSource(index)
+            path = self.tile._model.filePath(source)
+            if path and os.path.isdir(path):
+                return path
+        return self.tile.current_path
+
+    def _busy(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
+    # ------------------------------------------------------------------ 事件
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        etype = event.type()
+        if etype in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            if self._paths(event.mimeData()):
+                event.setDropAction(self._action(event))
+                event.accept()
+            else:
+                event.ignore()
+            return True
+
+        if etype == QEvent.Type.Drop:
+            paths = self._paths(event.mimeData())
+            if not paths:
+                event.ignore()
+                return True
+            if self._busy():
+                self.window.status.showMessage("上一个拖放还在处理中，请稍候…", 3000)
+                event.ignore()
+                return True
+
+            modifiers = event.modifiers()
+            external = event.source() is None
+            all_dirs = all(os.path.isdir(p) for p in paths)
+            plain = not (modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+
+            # 从资源管理器拖文件夹进来：默认当“打开”，不是复制
+            if external and all_dirs and plain:
+                self._open_as_tabs(paths)
+                event.setDropAction(Qt.DropAction.LinkAction)
+                event.accept()
+                return True
+
+            action = self._action(event)
+            target = self._target_dir(event.position().toPoint())
+            self._start_transfer(paths, target, action)
+            event.setDropAction(action)
+            event.accept()
+            return True
+        return False
+
+    def _open_as_tabs(self, paths: list[str]) -> None:
+        added = 0
+        first = True
+        for path in paths:
+            if self.window.add_folder(path, activate=first):
+                added += 1
+            first = False
+        self.window.status.showMessage(f"已打开 {len(paths)} 个文件夹", 3000)
+
+    # ------------------------------------------------------------------ 传输
+    def _start_transfer(self, paths: list[str], target: str, action: Qt.DropAction) -> bool:
+        if self._busy():
+            self.window.status.showMessage("上一个文件操作还在进行中，请稍候…", 3000)
+            return False
+        move = action == Qt.DropAction.MoveAction
+        verb = "移动" if move else "复制"
+        name = os.path.basename(target.rstrip("\\/")) or target
+        self._progress = QProgressDialog(
+            f"正在{verb} {len(paths)} 项到「{name}」…",
+            "取消",
+            0,
+            0,
+            self.window,
+        )
+        self._progress.setWindowTitle("文件操作")
+        self._progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress.setMinimumDuration(250)
+        self._progress.setAutoClose(False)
+        self._progress.setAutoReset(False)
+        self._progress.canceled.connect(self._cancel_transfer)
+        self._progress.show()
+
+        worker = _TransferWorker(paths, target, move, self.window)
+        worker.done.connect(lambda result: self._finish(result, worker, target, move))
+        self._worker = worker
+        worker.start()
+        return True
+
+    def _cancel_transfer(self) -> None:
+        if self._worker is None:
+            return
+        self._worker.cancel()
+        self.window.status.showMessage("正在取消，请稍候…", 3000)
+
+    def _finish(self, result: dict, worker: _TransferWorker, target: str, move: bool) -> None:
+        self._worker = None
+        if self._progress is not None:
+            try:
+                self._progress.canceled.disconnect(self._cancel_transfer)
+            except (RuntimeError, TypeError):
+                pass
+            self._progress.close()
+            self._progress.deleteLater()
+            self._progress = None
+        worker.quit()
+        worker.wait(500)
+        worker.deleteLater()
+
+        try:
+            self.tile.refresh()
+        except RuntimeError:
+            return
+        new_paths = list(result.get("mapping", {}).values())
+        if new_paths:
+            QTimer.singleShot(450, lambda: self._select(new_paths))
+
+        count = result.get("copied", 0) + result.get("moved", 0)
+        verb = "移动" if move else "复制"
+        name = os.path.basename(target.rstrip("\\/")) or target
+        if result.get("cancelled"):
+            message = f"已取消，完成 {count} 项"
+        else:
+            message = f"已{verb} {count} 项到「{name}」"
+        errors = result.get("errors") or []
+        if errors:
+            message += f"（{len(errors)} 项失败）"
+        self.window.status.showMessage(message, 4500)
+        if errors:
+            self.window.status.showMessage(errors[0], 6000)
+
+    def _select(self, paths: list[str]) -> None:
+        try:
+            self.tile.select_paths(paths)
+        except RuntimeError:
+            pass
+
+
+class _CloseGuard(QObject):
+    """有传输在跑时阻止关窗，避免 QThread 被销毁。"""
+
+    def __init__(self, window) -> None:
+        super().__init__(window)
+        self.window = window
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Close:
+            for tile in list(getattr(self.window, "tiles", [])):
+                try:
+                    drop_filter = getattr(tile, "_dnd_filter", None)
+                    if drop_filter is not None and drop_filter._busy():
+                        self.window.status.showMessage(
+                            "正在复制/移动文件，请等完成后再关闭", 4000
+                        )
+                        event.ignore()
+                        return True
+                except RuntimeError:
+                    continue
+        return False
+
+
+def install_pane_dnd(window, tile) -> None:
+    """让某个卡片支持拖入/拖出。"""
+    view = tile.view
+    view.setDragEnabled(True)
+    view.setAcceptDrops(True)
+    view.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+    view.setDefaultDropAction(Qt.DropAction.CopyAction)
+    view.setDropIndicatorShown(True)
+    drop_filter = PaneDropFilter(window, tile)
+    view.viewport().installEventFilter(drop_filter)
+    tile._dnd_filter = drop_filter  # 防止被 Python 回收
+
+
+def install_all(window) -> None:
+    """给当前所有卡片装拖放，并让后续新建的卡片自动装上。"""
+    if getattr(window, "_dnd_installed", False):
+        return
+    window._dnd_installed = True
+    original_add = window.add_folder
+
+    def add_folder_with_dnd(path, activate=True):
+        before = len(window.tiles)
+        result = original_add(path, activate)
+        for tile in window.tiles[before:]:
+            install_pane_dnd(window, tile)
+        return result
+
+    window.add_folder = add_folder_with_dnd
+    for tile in window.tiles:
+        install_pane_dnd(window, tile)
+    window._dnd_close_guard = _CloseGuard(window)
+    window.installEventFilter(window._dnd_close_guard)
