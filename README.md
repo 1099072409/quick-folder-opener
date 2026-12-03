@@ -177,8 +177,8 @@
 | `Ctrl+R` / `Ctrl+Shift+R` / `F5` | 刷新当前 / 全部 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个组 |
 | `Ctrl+1…9` | 跳到第 N 个组 |
-| `Backspace` / `Alt+←` | 后退 |
-| `Alt+→` | 前进 |
+| `Backspace` / `Alt+←` / 鼠标 4 键 | 后退 |
+| `Alt+→` / 鼠标 5 键 | 前进 |
 | `Alt+↑` | 上一级 |
 | `Ctrl+L` / `Alt+D` | 聚焦地址栏 |
 | `Ctrl+F` | 聚焦筛选框 |

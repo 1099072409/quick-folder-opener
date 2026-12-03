@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QByteArray, QDir, QEvent, QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtCore import QByteArray, QDir, QEvent, QObject, QPoint, Qt, QTimer
+from PySide6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -52,6 +52,43 @@ class Workspace:
         self.tiles: list[FolderTile] = []
         self.active = 0
         self.unavailable: list[dict] = []
+
+
+class _MouseNavFilter(QObject):
+    """鼠标侧键：4 键（BackButton）后退，5 键（ForwardButton）前进。"""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(window)
+        self.window = window
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        etype = event.type()
+        if etype not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            return False
+        button = event.button()
+        if button not in (Qt.MouseButton.BackButton, Qt.MouseButton.ForwardButton):
+            return False
+        if etype == QEvent.Type.MouseButtonRelease:
+            return True  # 吞掉配对的释放事件，别让它落到视图上
+        if QApplication.activeModalWidget() is not None:
+            return False  # 有模态对话框时别在背后偷偷导航
+        if QApplication.activePopupWidget() is not None:
+            return False  # 菜单/下拉打开时不导航
+        tile = self.window._tile_under_cursor()
+        if tile is None:
+            return False
+        if tile is not self.window._active_tile():
+            tile.activated.emit(tile)
+        before = tile.current_path
+        if button == Qt.MouseButton.BackButton:
+            tile.go_back()
+            if tile.current_path == before:
+                self.window.status.showMessage("已经是最早的位置", 2000)
+        else:
+            tile.go_forward()
+            if tile.current_path == before:
+                self.window.status.showMessage("已经是最新的位置", 2000)
+        return True
 
 
 class MainWindow(QMainWindow):
@@ -102,6 +139,12 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_shortcuts()
         self._restore_session()
+
+        # 鼠标侧键（4 后退 / 5 前进）走应用级过滤器，卡片视图里任何位置都能触发
+        self._mouse_nav = _MouseNavFilter(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._mouse_nav)
 
     # ================================================================== 组
     @property
@@ -769,6 +812,15 @@ class MainWindow(QMainWindow):
     def prev_tab(self) -> None:
         if len(self.workspaces) > 1:
             self._switch_workspace((self._ws_index - 1) % len(self.workspaces))
+
+    def _tile_under_cursor(self) -> FolderTile | None:
+        """光标下的卡片；不在任何卡片上时退回当前激活卡片。"""
+        widget = QApplication.widgetAt(QCursor.pos())
+        while widget is not None:
+            if isinstance(widget, FolderTile):
+                return widget
+            widget = widget.parentWidget()
+        return self._active_tile()
 
     def _active_call(self, method: str) -> None:
         if self._text_edit_has_focus():
@@ -1515,4 +1567,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._persist()
+        app = QApplication.instance()
+        if app is not None and getattr(self, "_mouse_nav", None) is not None:
+            app.removeEventFilter(self._mouse_nav)
         super().closeEvent(event)
