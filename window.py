@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QButtonGroup,
-    QFileDialog,
     QFileSystemModel,
     QGridLayout,
     QHBoxLayout,
@@ -30,6 +29,7 @@ from PySide6.QtWidgets import (
 
 import clipboard_win
 import fileops
+from folder_picker import pick_folders
 from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
@@ -458,14 +458,9 @@ class MainWindow(QMainWindow):
     def new_group_dialog(self) -> None:
         tile = self._active_tile()
         start = tile.current_path if tile else QDir.homePath()
-        path = QFileDialog.getExistingDirectory(
-            self,
-            "新建组：选择第一个文件夹",
-            start,
-            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
-        )
-        if path:
-            self.open_paths_as_new_group(self._next_group_name(), [path])
+        paths = pick_folders(self, start, "新建组：选择文件夹（可多选）")
+        if paths:
+            self.open_paths_as_new_group(self._next_group_name(), paths)
 
     def open_paths_as_new_group(self, name: str, paths: list[str]) -> Workspace | None:
         folders = [normalize_dir(p) for p in paths if p and os.path.isdir(p)]
@@ -491,14 +486,15 @@ class MainWindow(QMainWindow):
     def add_folder_dialog(self) -> None:
         tile = self._active_tile()
         start = tile.current_path if tile else QDir.homePath()
-        path = QFileDialog.getExistingDirectory(
-            self,
-            "选择要打开的文件夹",
-            start,
-            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
-        )
-        if path:
-            self.add_folder(path)
+        paths = pick_folders(self, start, "添加文件夹到当前组（可多选）")
+        if not paths:
+            return
+        added = 0
+        for path in paths:
+            if self.add_folder(path, activate=added == 0):
+                added += 1
+        if len(paths) > 1:
+            self.status.showMessage(f"已添加 {added} 个文件夹", 3500)
 
     def add_folder(self, path: str, activate: bool = True) -> bool:
         if not path or not os.path.isdir(path):

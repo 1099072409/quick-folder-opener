@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from folder_picker import pick_folders
 from tile import normalize_dir
 
 
@@ -134,22 +134,12 @@ class GroupEditorDialog(QDialog):
         start = ""
         if self.list.count():
             start = self.list.item(self.list.count() - 1).data(Qt.ItemDataRole.UserRole)
-        path = QFileDialog.getExistingDirectory(
-            self,
-            "选择要加入组合的文件夹",
-            start,
-            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
-        )
-        if not path:
+        paths = pick_folders(self, start, "选择要加入组合的文件夹（可多选）")
+        if not paths:
             return
-        path = normalize_dir(path)
-        existing = {
-            os.path.normcase(self.list.item(i).data(Qt.ItemDataRole.UserRole))
-            for i in range(self.list.count())
-        }
-        if os.path.normcase(path) in existing:
-            return
-        self._append(path)
+        # 组合里允许重复路径：同一个文件夹可以加两次（对应打开两张卡片）
+        for raw in paths:
+            self._append(normalize_dir(raw))
 
     def _remove_selected(self) -> None:
         for item in self.list.selectedItems():
