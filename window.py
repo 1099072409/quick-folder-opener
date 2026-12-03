@@ -246,7 +246,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.status = self.statusBar()
-        self.status.showMessage("拖入文件夹，或点击 ＋ 添加")
+        self.status.setSizeGripEnabled(False)
+        self.status.messageChanged.connect(self._on_status_message)
+        self.status.setVisible(False)
+        self.status.showMessage("拖入文件夹，或点击 ＋ 添加", 4000)
 
     def _tool_button(self, text: str, tip: str) -> QToolButton:
         btn = QToolButton(self)
@@ -1033,6 +1036,10 @@ class MainWindow(QMainWindow):
 
         total_h = rows * height + gap * (rows - 1)
         self.grid_host.setMinimumHeight(total_h)
+
+    def _on_status_message(self, text: str) -> None:
+        # 没有提示时把状态栏整条收起，把高度还给内容区
+        self.status.setVisible(bool(text))
 
     def _update_counter(self) -> None:
         total = sum(len(workspace.tiles) for workspace in self.workspaces)
