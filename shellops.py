@@ -112,10 +112,15 @@ def _move_to_anchor(hwnd: int, anchor: QPoint) -> bool:
 
 OPEN_WITH_TITLES = (
     "打开方式",
-    "你要如何打开这个文件",
-    "how do you want to open this file",
+    "选择一个应用",
+    "选择应用",
+    "你要如何打开",
+    "how do you want to open",
+    "choose an app",
     "open with",
 )
+
+OPEN_WITH_EXES = ("openwith.exe", "rundll32.exe", "dllhost.exe")
 
 
 def _window_pid(hwnd: int) -> int:
@@ -127,6 +132,29 @@ def _window_pid(hwnd: int) -> int:
     return int(pid.value)
 
 
+def _window_exe(hwnd: int) -> str:
+    """窗口所属进程的 exe 文件名（小写）。"""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    process_id = _window_pid(hwnd)
+    if not process_id:
+        return ""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, process_id)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return buffer.value.rsplit("\\", 1)[-1].lower()
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _window_title(hwnd: int) -> str:
     import ctypes
 
@@ -136,13 +164,20 @@ def _window_title(hwnd: int) -> str:
 
 
 def _looks_like_open_with(hwnd: int) -> bool:
-    """新冒出来的窗口是不是「打开方式」对话框（Win10 是 #32770，Win11 可能是 XAML 宿主）。"""
+    """新冒出来的窗口是不是「打开方式」对话框。
+
+    Win7/老版本是 #32770 经典对话框；Win10 1809+ 换成 OpenWith.exe 宿主，
+    标题变成「选择一个应用以打开 .md 文件」，类名也不是 #32770 了。
+    """
     if _class_name(hwnd) == "#32770":
         return True
-    title = _window_title(hwnd).strip().lower()
-    if not title:
-        return False
-    return any(key in title for key in OPEN_WITH_TITLES)
+    title = _window_title(hwnd).strip()
+    lowered = title.lower()
+    if any(key in lowered or key in title for key in OPEN_WITH_TITLES):
+        return True
+    if _window_exe(hwnd) in OPEN_WITH_EXES and title:
+        return True
+    return False
 
 
 def _target_pos(hwnd: int, anchor: QPoint) -> tuple[int, int] | None:
@@ -209,6 +244,7 @@ class _DialogMover(QObject):
         self.tries = 0
         self.moves = 0
         self.found = 0
+        self.last_new: set[int] = set()
         self.timer = QTimer(self)
         self.timer.setInterval(120)
         self.timer.timeout.connect(self._tick)
@@ -258,13 +294,22 @@ class _DialogMover(QObject):
                                 _window_title(hwnd),
                             )
                         )
-        elif self.tries <= 12:
-            # 前 1.5 秒还没出现，把新窗口都记下来，方便排查为什么没认出来
-            for hwnd in _visible_windows() - self.known:
-                _log(
-                    "[new] hwnd=%s pid=%s class=%s title=%r"
-                    % (hwnd, _window_pid(hwnd), _class_name(hwnd), _window_title(hwnd))
-                )
+        else:
+            # 没认出来时把新窗口记下来（只在集合变化时写，避免刷屏）
+            current = _visible_windows() - self.known
+            if current != self.last_new:
+                self.last_new = current
+                for hwnd in current:
+                    _log(
+                        "[new] hwnd=%s pid=%s exe=%s class=%s title=%r"
+                        % (
+                            hwnd,
+                            _window_pid(hwnd),
+                            _window_exe(hwnd),
+                            _class_name(hwnd),
+                            _window_title(hwnd),
+                        )
+                    )
 
         if self.tries > 50:  # 盯 6 秒，够对话框显示 + 自己再居中一次
             self.timer.stop()
