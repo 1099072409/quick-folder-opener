@@ -360,7 +360,6 @@ class MainWindow(QMainWindow):
         if workspace.tiles:
             for i, tile in enumerate(workspace.tiles):
                 tile.set_active(i == self._active)
-            self.status.showMessage(workspace.tiles[self._active].current_path)
         elif workspace.unavailable:
             self.status.showMessage(f"「{workspace.name}」里的文件夹当前都不可用", 5000)
         self._update_counter()
@@ -618,8 +617,6 @@ class MainWindow(QMainWindow):
         workspace = self.current_workspace
         if workspace and tile in workspace.tiles:
             self._update_tab_tooltip(workspace)
-            if workspace.tiles.index(tile) == self._active:
-                self.status.showMessage(tile.current_path)
 
     def _on_tile_activated(self, tile: FolderTile) -> None:
         workspace = self.current_workspace
@@ -639,7 +636,6 @@ class MainWindow(QMainWindow):
         self.tab_strip.set_active(self._ws_index)
 
         tile = workspace.tiles[index]
-        self.status.showMessage(tile.current_path)
         self._update_counter()
         if self.mode == "single":
             self._last_layout_key = None
@@ -1343,6 +1339,8 @@ class MainWindow(QMainWindow):
                 f"{unavailable_count} 个上次打开的文件夹当前不可用，已保留记录",
                 6000,
             )
+        elif self.workspaces:
+            self.status.clearMessage()
         if self._state.get("maximized"):
             self.showMaximized()
 
