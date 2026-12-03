@@ -546,6 +546,10 @@ class MainWindow(QMainWindow):
             self._active = workspace.active
             self._set_active(workspace.active, scroll=False)
             self._update_tab_tooltip(workspace)
+            # 卡片数变了必须重排：否则剩下的卡片还停在原来的列宽上
+            self._last_layout_key = None
+            self._schedule_reflow()
+            self._schedule_save()
         else:
             self._active = -1
             if workspace.unavailable:
