@@ -85,6 +85,18 @@ class BackupDialog(QDialog):
         layout = QVBoxLayout(box)
         layout.setSpacing(8)
 
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(6)
+        dir_row.addWidget(QLabel("备份目录", box))
+        self.local_dir_edit = QLineEdit(box)
+        self.local_dir_edit.setPlaceholderText(backup.DEFAULT_LOCAL_DIR)
+        self.local_dir_edit.editingFinished.connect(self._apply_local_dir)
+        dir_row.addWidget(self.local_dir_edit, 1)
+        browse_btn = QPushButton("浏览…", box)
+        browse_btn.clicked.connect(self._browse_local_dir)
+        dir_row.addWidget(browse_btn)
+        layout.addLayout(dir_row)
+
         self.list = QListWidget(box)
         self.list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         layout.addWidget(self.list, 1)
@@ -128,6 +140,23 @@ class BackupDialog(QDialog):
         layout.addLayout(row2)
         return box
 
+    def _browse_local_dir(self) -> None:
+        start = self.local_dir_edit.text().strip() or backup.DEFAULT_LOCAL_DIR
+        chosen = QFileDialog.getExistingDirectory(self, "选择备份目录", start)
+        if chosen:
+            self.local_dir_edit.setText(chosen)
+            self._apply_local_dir()
+
+    def _apply_local_dir(self) -> None:
+        backup.save_settings(self.collect_settings())
+        try:
+            folder = backup.backup_dir()
+        except OSError as exc:
+            self._say(f"备份目录不可用：{exc}")
+            return
+        self._refresh_list()
+        self._say(f"备份目录：{folder}")
+
     def _refresh_list(self) -> None:
         self.list.clear()
         for item in backup.list_backups():
@@ -152,13 +181,18 @@ class BackupDialog(QDialog):
         self.delete_btn.setEnabled(has_selection)
 
     def do_backup(self) -> None:
-        path = backup.local_backup("manual")
+        backup.save_settings(self.collect_settings())
+        try:
+            path = backup.local_backup("manual")
+        except OSError as exc:
+            QMessageBox.warning(self, "备份", f"写不进备份目录：{exc}")
+            return
         if path is None:
             QMessageBox.warning(self, "备份", "还没有可备份的会话（先打开几个文件夹）")
             return
         backup.prune(self.keep_spin.value())
         self._refresh_list()
-        self._say(f"已备份：{path.name}")
+        self._say(f"已备份到 {path}")
 
     def do_restore(self) -> None:
         path = self._selected_path()
@@ -278,6 +312,7 @@ class BackupDialog(QDialog):
         note = QLabel(
             "支持任何标准 WebDAV：坚果云 dav.jianguoyun.com/dav/、"
             "Nextcloud /remote.php/dav/files/用户名/、群晖 /webdav、Alist /dav。"
+            "本机自建：http://127.0.0.1:8765/dav/（配套「本地备份服务」项目，用户名密码留空）。"
             "密码用 Windows 凭据加密后保存在本机。",
             box,
         )
@@ -364,6 +399,7 @@ class BackupDialog(QDialog):
     # ------------------------------------------------------------ 设置
     def _load_settings(self) -> None:
         settings = self.settings
+        self.local_dir_edit.setText(str(settings.get("local_dir") or backup.DEFAULT_LOCAL_DIR))
         self.auto_local.setChecked(bool(settings.get("auto_local", True)))
         self.auto_upload.setChecked(bool(settings.get("auto_upload", False)))
         self.keep_spin.setValue(int(settings.get("keep", backup.DEFAULT_KEEP)))
@@ -375,6 +411,7 @@ class BackupDialog(QDialog):
 
     def collect_settings(self) -> dict:
         return {
+            "local_dir": self.local_dir_edit.text().strip(),
             "auto_local": self.auto_local.isChecked(),
             "auto_upload": self.auto_upload.isChecked(),
             "keep": self.keep_spin.value(),

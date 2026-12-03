@@ -25,12 +25,31 @@ import store
 
 TIME_FMT = "%Y%m%d-%H%M%S"
 DEFAULT_KEEP = 20
+DEFAULT_LOCAL_DIR = "Z:\\localweb"
+FILE_PREFIX = "quickfolders-state"
 REMOTE_NAME = "quickfolders-state.json"
 
 
 # --------------------------------------------------------------------- 路径
+def configured_dir() -> Path:
+    """设置里的备份目录（默认 Z:////localweb）。"""
+    try:
+        raw = str(load_settings().get("local_dir") or "").strip()
+    except Exception:  # noqa: BLE001
+        raw = ""
+    return Path(raw) if raw else Path(DEFAULT_LOCAL_DIR)
+
+
 def backup_dir() -> Path:
-    return store.DATA_DIR / "backups"
+    """实际可写的备份目录；配置的盘不在时退回 userdata/backups。"""
+    target = configured_dir()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    except OSError:
+        fallback = store.DATA_DIR / "backups"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 def settings_file() -> Path:
@@ -105,10 +124,10 @@ def local_backup(kind: str = "manual") -> Path | None:
     target_dir = backup_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime(TIME_FMT)
-    target = target_dir / f"state-{stamp}-{kind}.json"
+    target = target_dir / f"{FILE_PREFIX}-{stamp}-{kind}.json"
     index = 1
     while target.exists():
-        target = target_dir / f"state-{stamp}-{kind}-{index}.json"
+        target = target_dir / f"{FILE_PREFIX}-{stamp}-{kind}-{index}.json"
         index += 1
     shutil.copy2(source, target)
     return target
@@ -120,7 +139,13 @@ def list_backups() -> list[dict]:
     folder = backup_dir()
     if not folder.is_dir():
         return items
-    for path in folder.glob("state-*.json"):
+    patterns = [f"{FILE_PREFIX}-*.json"]
+    if folder == store.DATA_DIR / "backups":
+        patterns.append("state-*.json")  # 旧版留在 userdata 里的快照
+    files = []
+    for pattern in patterns:
+        files.extend(folder.glob(pattern))
+    for path in files:
         try:
             stat = path.stat()
         except OSError:
@@ -179,6 +204,7 @@ def import_from(source) -> bool:
 
 # --------------------------------------------------------------------- 设置
 DEFAULT_SETTINGS = {
+    "local_dir": DEFAULT_LOCAL_DIR,
     "auto_local": True,
     "auto_upload": False,
     "keep": DEFAULT_KEEP,
@@ -196,6 +222,7 @@ def load_settings() -> dict:
         data = {}
 
     result = {
+        "local_dir": DEFAULT_SETTINGS["local_dir"],
         "auto_local": bool(DEFAULT_SETTINGS["auto_local"]),
         "auto_upload": bool(DEFAULT_SETTINGS["auto_upload"]),
         "keep": DEFAULT_SETTINGS["keep"],
@@ -204,6 +231,8 @@ def load_settings() -> dict:
     if not isinstance(data, dict):
         return result
 
+    if isinstance(data.get("local_dir"), str) and data["local_dir"].strip():
+        result["local_dir"] = data["local_dir"].strip()
     for key in ("auto_local", "auto_upload"):
         if key in data:
             result[key] = bool(data[key])
@@ -225,6 +254,7 @@ def load_settings() -> dict:
 
 def save_settings(settings: dict) -> None:
     payload = {
+        "local_dir": str(settings.get("local_dir") or DEFAULT_LOCAL_DIR),
         "auto_local": bool(settings.get("auto_local")),
         "auto_upload": bool(settings.get("auto_upload")),
         "keep": int(settings.get("keep") or DEFAULT_KEEP),
