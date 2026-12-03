@@ -515,12 +515,12 @@ class MainWindow(QMainWindow):
             self._active = -1
             self.tab_strip.set_active(self._ws_index)
 
-        for i, tile in enumerate(workspace.tiles):
-            if os.path.normcase(tile.root_path) == os.path.normcase(norm):
-                if activate:
-                    self._set_active(i)
-                self.status.showMessage(f"该文件夹已在本组打开：{norm}", 3000)
-                return False
+        # 同一路径允许重复打开（比如同一目录的两个子目录对照看），不做去重
+        same_count = sum(
+            1
+            for tile in workspace.tiles
+            if os.path.normcase(tile.root_path) == os.path.normcase(norm)
+        )
 
         tile = FolderTile(
             norm,
@@ -546,7 +546,12 @@ class MainWindow(QMainWindow):
         self._last_layout_key = None
         self._schedule_reflow()
         self._schedule_save()
-        self.status.showMessage(f"已添加：{norm}", 3000)
+        if same_count:
+            self.status.showMessage(
+                f"已再次打开（同路径第 {same_count + 1} 张）：{norm}", 3000
+            )
+        else:
+            self.status.showMessage(f"已添加：{norm}", 3000)
         return True
 
     def add_from_clipboard(self) -> None:
@@ -1432,11 +1437,6 @@ class MainWindow(QMainWindow):
         if target is None:
             return None
         norm = normalize_dir(target)
-        if any(
-            os.path.normcase(tile.root_path) == os.path.normcase(norm)
-            for tile in workspace.tiles
-        ):
-            return None
         tile = FolderTile(
             norm,
             self.model,

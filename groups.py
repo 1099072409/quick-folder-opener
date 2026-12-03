@@ -30,8 +30,8 @@ from tile import normalize_dir
 
 
 def _clean_paths(paths, require_exists: bool = True) -> list[str]:
+    """规范化路径；同一路径允许重复出现（组合里也能放两次同一目录）。"""
     result: list[str] = []
-    seen: set[str] = set()
     for raw in paths or []:
         if not isinstance(raw, str):
             continue
@@ -41,10 +41,6 @@ def _clean_paths(paths, require_exists: bool = True) -> list[str]:
             continue
         if require_exists and not os.path.isdir(path):
             continue
-        key = os.path.normcase(path)
-        if key in seen:
-            continue
-        seen.add(key)
         result.append(path)
     return result
 
