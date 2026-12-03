@@ -39,9 +39,9 @@ from tile import FolderTile, normalize_dir
 from theme import QSS
 
 
-MAX_COLS = 5    # 平铺列数上限
-MAX_ROWS = 3    # 一屏行数上限（超出纵向滚动）
-NARROW_W = 240  # 为守住 3 行而自动加列时，卡片允许压到的最窄宽度
+MAX_COLS = 3     # 平铺列数上限
+MAX_ROWS = 3     # 一屏行数上限（2 列时用得到）
+MAX_VISIBLE = 6  # 一屏最多同时显示的卡片数，多出来的纵向滚动
 
 
 class Workspace:
@@ -230,8 +230,6 @@ class MainWindow(QMainWindow):
             ("1 列", 1),
             ("2 列", 2),
             ("3 列", 3),
-            ("4 列", 4),
-            ("5 列", 5),
         ):
             action = QAction(label, self.cols_menu)
             action.setCheckable(True)
@@ -1212,18 +1210,11 @@ class MainWindow(QMainWindow):
             height = avail_h
         else:
             auto_cols = max(1, min(count, (avail_w + gap) // (self.min_tile_width + gap)))
-            if self.cols_lock:
-                cols = min(count, self.cols_lock)
-            else:
-                # 想守住「最多 3 行」：卡片多时自动加列，但列宽不低于 NARROW_W
-                narrow_max = max(1, (avail_w + gap) // (NARROW_W + gap))
-                want = -(-count // MAX_ROWS)
-                cols = max(auto_cols, min(want, narrow_max))
-            # 上限：最多 5 列（行数上限 3，见下方行高计算）
+            cols = min(count, self.cols_lock) if self.cols_lock else auto_cols
             cols = max(1, min(cols, MAX_COLS, count))
             rows = (count + cols - 1) // cols
-            # 一屏最多 3 行：行数超过 3 时按 3 行分高度，多出来的卡片纵向滚动
-            fit_rows = min(rows, MAX_ROWS)
+            # 一屏最多 6 张：3 列时 2 行、2 列时 3 行、1 列时 3 行；再多就纵向滚动
+            fit_rows = min(rows, max(1, MAX_VISIBLE // cols), MAX_ROWS)
             height = max(160, (avail_h - gap * (fit_rows - 1)) // fit_rows)
 
         key = (count, cols, rows, height, self.mode, self._active, avail_w)
