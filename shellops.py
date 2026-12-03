@@ -12,8 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QProcess, QTimer
-from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtCore import QObject, QProcess, QTimer
 
 ARCHIVE_EXTS = {
     ".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".xz", ".txz",
@@ -39,7 +38,7 @@ def archive_stem(path: str) -> str:
     return os.path.splitext(name)[0]
 
 
-BUILD = "openwith-4"  # 日志里会打出来，用来确认跑的是哪一版
+BUILD = "openwith-5"  # 日志里会打出来，用来确认跑的是哪一版
 
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
@@ -94,50 +93,6 @@ def _class_name(hwnd: int) -> str:
     return buffer.value
 
 
-def _move_to_anchor(hwnd: int, anchor: QPoint) -> bool:
-    """把窗口挪到 anchor 所在屏幕的中间偏上。"""
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = _user32()
-    rect = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        return False
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
-    if width <= 0 or height <= 0:
-        return False
-
-    screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
-    if screen is None:
-        return False
-    area = screen.availableGeometry()
-    ratio = float(screen.devicePixelRatio() or 1.0)
-    left = int(area.x() * ratio)
-    top = int(area.y() * ratio)
-    area_w = int(area.width() * ratio)
-    area_h = int(area.height() * ratio)
-    x = left + max(0, (area_w - width) // 2)
-    y = top + max(0, (area_h - height) // 3)
-    user32.SetWindowPos(
-        hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-    )
-    return True
-
-
-OPEN_WITH_TITLES = (
-    "打开方式",
-    "选择一个应用",
-    "选择应用",
-    "你要如何打开",
-    "how do you want to open",
-    "choose an app",
-    "open with",
-)
-
-OPEN_WITH_EXES = ("openwith.exe", "rundll32.exe", "dllhost.exe")
-
-
 def _window_pid(hwnd: int) -> int:
     import ctypes
     from ctypes import wintypes
@@ -178,6 +133,19 @@ def _window_title(hwnd: int) -> str:
     return buffer.value
 
 
+OPEN_WITH_TITLES = (
+    "打开方式",
+    "选择一个应用",
+    "选择应用",
+    "你要如何打开",
+    "how do you want to open",
+    "choose an app",
+    "open with",
+)
+
+OPEN_WITH_EXES = ("openwith.exe", "rundll32.exe", "dllhost.exe")
+
+
 def _looks_like_open_with(hwnd: int) -> bool:
     """新冒出来的窗口是不是「打开方式」对话框。
 
@@ -201,21 +169,46 @@ def _looks_like_open_with(hwnd: int) -> bool:
     return False
 
 
-def _target_pos(hwnd: int, anchor: QPoint) -> tuple[int, int] | None:
-    """对话框应该出现的位置：anchor 所在屏幕的中间偏上（物理像素）。"""
+def _cursor_pos_px() -> tuple[int, int]:
+    """鼠标的物理像素坐标（Win32 口径，不受 Qt 逻辑坐标影响）。"""
+    import ctypes
+    from ctypes import wintypes
+
+    point = wintypes.POINT()
+    _user32().GetCursorPos(ctypes.byref(point))
+    return (point.x, point.y)
+
+
+def _work_area(point_px: tuple[int, int]) -> tuple[int, int, int, int]:
+    """该点所在显示器的可用工作区（物理像素）：(left, top, width, height)。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    user32 = _user32()
+    point = wintypes.POINT(int(point_px[0]), int(point_px[1]))
+    monitor = user32.MonitorFromPoint(point, 2)  # MONITOR_DEFAULTTONEAREST
+    info = MonitorInfo()
+    info.cbSize = ctypes.sizeof(MonitorInfo)
+    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return (0, 0, 1920, 1080)
+    work = info.rcWork
+    return (work.left, work.top, work.right - work.left, work.bottom - work.top)
+
+
+def _target_pos(hwnd: int, anchor_px: tuple[int, int]) -> tuple[int, int] | None:
+    """对话框应该出现的位置：anchor 所在显示器的中间偏上（物理像素）。"""
     left, top, width, height = _window_rect(hwnd)
     if width <= 0 or height <= 0:
         return None
-
-    screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
-    if screen is None:
-        return None
-    area = screen.availableGeometry()
-    ratio = float(screen.devicePixelRatio() or 1.0)
-    area_left = int(area.x() * ratio)
-    area_top = int(area.y() * ratio)
-    area_w = int(area.width() * ratio)
-    area_h = int(area.height() * ratio)
+    area_left, area_top, area_w, area_h = _work_area(anchor_px)
     return (
         area_left + max(0, (area_w - width) // 2),
         area_top + max(0, (area_h - height) // 3),
@@ -245,10 +238,10 @@ def _log(message: str) -> None:
 class _DialogMover(QObject):
     """盯着新冒出来的窗口，把「打开方式」对话框按在鼠标所在屏幕上。"""
 
-    def __init__(self, known: set[int], anchor: QPoint, pid: int = 0) -> None:
+    def __init__(self, known: set[int], anchor_px: tuple[int, int], pid: int = 0) -> None:
         super().__init__()
         self.known = known
-        self.anchor = anchor
+        self.anchor_px = anchor_px
         self.pid = pid
         self.tries = 0
         self.moves = 0
@@ -259,16 +252,9 @@ class _DialogMover(QObject):
         self.timer.timeout.connect(self._tick)
 
     def start(self) -> None:
-        screen = QGuiApplication.screenAt(self.anchor)
         _log(
-            "[start] build=%s anchor=(%d,%d) screen=%r pid=%d"
-            % (
-                BUILD,
-                self.anchor.x(),
-                self.anchor.y(),
-                screen.name() if screen else "?",
-                self.pid,
-            )
+            "[start] build=%s anchor_px=%s work=%s pid=%d"
+            % (BUILD, self.anchor_px, _work_area(self.anchor_px), self.pid)
         )
         self.timer.start()
 
@@ -327,7 +313,7 @@ class _DialogMover(QObject):
 
         for hwnd in candidates:
             self.found += 1
-            target = _target_pos(hwnd, self.anchor)
+            target = _target_pos(hwnd, self.anchor_px)
             if target is None:
                 continue
             current = _window_pos(hwnd)
@@ -357,8 +343,8 @@ class _DialogMover(QObject):
             )
 
 
-def _watch_dialog(known: set[int], anchor: QPoint, pid: int = 0) -> None:
-    mover = _DialogMover(known, anchor, pid)
+def _watch_dialog(known: set[int], anchor_px: tuple[int, int], pid: int = 0) -> None:
+    mover = _DialogMover(known, anchor_px, pid)
     _movers.append(mover)
     if len(_movers) > 5:
         _movers.pop(0)
@@ -378,7 +364,7 @@ def open_with_dialog(path: str) -> bool:
     if not path or not os.path.exists(path):
         return False
     target = os.path.normpath(path)
-    anchor = QCursor.pos()
+    anchor_px = _cursor_pos_px()
     known = _top_windows()
     try:
         process = QProcess()
@@ -386,12 +372,12 @@ def open_with_dialog(path: str) -> bool:
         process.start("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target])
         if process.waitForStarted(3000):
             _launched.append(process)
-            _watch_dialog(known, anchor, int(process.processId() or 0))
+            _watch_dialog(known, anchor_px, int(process.processId() or 0))
             return True
     except Exception:  # noqa: BLE001
         pass
     if _open_with_dialog_api(target):
-        _watch_dialog(known, anchor)
+        _watch_dialog(known, anchor_px)
         return True
     return False
 
