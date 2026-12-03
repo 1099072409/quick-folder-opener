@@ -44,6 +44,7 @@ SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 
 _movers: list["_DialogMover"] = []
+_launched: list[QProcess] = []  # 保活：QProcess 被回收会杀掉子进程
 
 
 def _user32():
@@ -117,6 +118,15 @@ OPEN_WITH_TITLES = (
 )
 
 
+def _window_pid(hwnd: int) -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    pid = wintypes.DWORD()
+    _user32().GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
 def _window_title(hwnd: int) -> str:
     import ctypes
 
@@ -135,24 +145,89 @@ def _looks_like_open_with(hwnd: int) -> bool:
     return any(key in title for key in OPEN_WITH_TITLES)
 
 
-class _DialogMover(QObject):
-    """盯着新冒出来的对话框，把它搬到鼠标所在屏幕（系统默认总放主屏）。"""
+def _target_pos(hwnd: int, anchor: QPoint) -> tuple[int, int] | None:
+    """对话框应该出现的位置：anchor 所在屏幕的中间偏上（物理像素）。"""
+    import ctypes
+    from ctypes import wintypes
 
-    def __init__(self, known: set[int], anchor: QPoint) -> None:
+    rect = wintypes.RECT()
+    if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    width = rect.right - rect.left
+    height = rect.bottom - rect.top
+    if width <= 0 or height <= 0:
+        return None
+
+    screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+    if screen is None:
+        return None
+    area = screen.availableGeometry()
+    ratio = float(screen.devicePixelRatio() or 1.0)
+    left = int(area.x() * ratio)
+    top = int(area.y() * ratio)
+    area_w = int(area.width() * ratio)
+    area_h = int(area.height() * ratio)
+    return (
+        left + max(0, (area_w - width) // 2),
+        top + max(0, (area_h - height) // 3),
+    )
+
+
+def _window_pos(hwnd: int) -> tuple[int, int]:
+    import ctypes
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
+        return (-9999, -9999)
+    return rect.left, rect.top
+
+
+def _log(message: str) -> None:
+    """诊断日志：userdata/openwith.log，只在排查多屏定位时有用。"""
+    try:
+        import store
+
+        path = store.DATA_DIR / "openwith.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size > 256 * 1024:
+            path.unlink()
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(message + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _DialogMover(QObject):
+    """盯着新冒出来的对话框，把它按在鼠标所在屏幕上（系统默认总放主屏）。"""
+
+    def __init__(self, known: set[int], anchor: QPoint, pid: int = 0) -> None:
         super().__init__()
         self.known = known
         self.anchor = anchor
+        self.pid = pid
         self.tries = 0
         self.moves = 0
+        self.found = 0
         self.timer = QTimer(self)
         self.timer.setInterval(120)
         self.timer.timeout.connect(self._tick)
 
     def start(self) -> None:
+        screen = QGuiApplication.screenAt(self.anchor)
+        _log(
+            "[start] anchor=(%d,%d) screen=%r pid=%d"
+            % (self.anchor.x(), self.anchor.y(), screen.name() if screen else "?", self.pid)
+        )
         self.timer.start()
 
     def _find(self) -> int:
-        for hwnd in _visible_windows() - self.known:
+        new_windows = _visible_windows() - self.known
+        if self.pid:
+            for hwnd in new_windows:
+                if _window_pid(hwnd) == self.pid:
+                    return hwnd
+        for hwnd in new_windows:
             if _looks_like_open_with(hwnd):
                 return hwnd
         return 0
@@ -160,16 +235,46 @@ class _DialogMover(QObject):
     def _tick(self) -> None:
         self.tries += 1
         hwnd = self._find()
-        if hwnd and _move_to_anchor(hwnd, self.anchor):
-            self.moves += 1
-            if self.moves >= 3:  # 有的对话框显示后会自己再居中一次，多搬两下
-                self.timer.stop()
-        elif self.tries > 30:
+        if hwnd:
+            self.found += 1
+            target = _target_pos(hwnd, self.anchor)
+            if target is not None:
+                current = _window_pos(hwnd)
+                if abs(current[0] - target[0]) > 4 or abs(current[1] - target[1]) > 4:
+                    _user32().SetWindowPos(
+                        hwnd, None, target[0], target[1], 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                    self.moves += 1
+                    if self.moves <= 6:
+                        _log(
+                            "[move] hwnd=%s pid=%s from=%s to=%s class=%s title=%r"
+                            % (
+                                hwnd,
+                                _window_pid(hwnd),
+                                current,
+                                target,
+                                _class_name(hwnd),
+                                _window_title(hwnd),
+                            )
+                        )
+        elif self.tries <= 12:
+            # 前 1.5 秒还没出现，把新窗口都记下来，方便排查为什么没认出来
+            for hwnd in _visible_windows() - self.known:
+                _log(
+                    "[new] hwnd=%s pid=%s class=%s title=%r"
+                    % (hwnd, _window_pid(hwnd), _class_name(hwnd), _window_title(hwnd))
+                )
+
+        if self.tries > 50:  # 盯 6 秒，够对话框显示 + 自己再居中一次
             self.timer.stop()
+            _log(
+                "[stop] tries=%d found=%d moves=%d" % (self.tries, self.found, self.moves)
+            )
 
 
-def _watch_dialog(known: set[int], anchor: QPoint) -> None:
-    mover = _DialogMover(known, anchor)
+def _watch_dialog(known: set[int], anchor: QPoint, pid: int = 0) -> None:
+    mover = _DialogMover(known, anchor, pid)
     _movers.append(mover)
     if len(_movers) > 5:
         _movers.pop(0)
@@ -192,8 +297,12 @@ def open_with_dialog(path: str) -> bool:
     anchor = QCursor.pos()
     known = _visible_windows()
     try:
-        if QProcess.startDetached("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target]):
-            _watch_dialog(known, anchor)
+        process = QProcess()
+        process.finished.connect(lambda *_: _launched.remove(process) if process in _launched else None)
+        process.start("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target])
+        if process.waitForStarted(3000):
+            _launched.append(process)
+            _watch_dialog(known, anchor, int(process.processId() or 0))
             return True
     except Exception:  # noqa: BLE001
         pass
