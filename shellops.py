@@ -39,6 +39,8 @@ def archive_stem(path: str) -> str:
     return os.path.splitext(name)[0]
 
 
+BUILD = "openwith-4"  # 日志里会打出来，用来确认跑的是哪一版
+
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
@@ -186,13 +188,15 @@ def _looks_like_open_with(hwnd: int) -> bool:
     left, top, width, height = _window_rect(hwnd)
     if width < 200 or height < 120:
         return False
-    if _class_name(hwnd) == "#32770":
+    class_name = _class_name(hwnd)
+    # Win10/11 的真实窗口：class = "Open With"、标题为空、进程 OpenWith.exe
+    if class_name in ("#32770", "Open With"):
         return True
     title = _window_title(hwnd).strip()
     lowered = title.lower()
     if any(key in lowered or key in title for key in OPEN_WITH_TITLES):
         return True
-    if _window_exe(hwnd) in OPEN_WITH_EXES and title:
+    if _window_exe(hwnd) in OPEN_WITH_EXES:
         return True
     return False
 
@@ -257,8 +261,14 @@ class _DialogMover(QObject):
     def start(self) -> None:
         screen = QGuiApplication.screenAt(self.anchor)
         _log(
-            "[start] anchor=(%d,%d) screen=%r pid=%d"
-            % (self.anchor.x(), self.anchor.y(), screen.name() if screen else "?", self.pid)
+            "[start] build=%s anchor=(%d,%d) screen=%r pid=%d"
+            % (
+                BUILD,
+                self.anchor.x(),
+                self.anchor.y(),
+                screen.name() if screen else "?",
+                self.pid,
+            )
         )
         self.timer.start()
 
@@ -286,9 +296,36 @@ class _DialogMover(QObject):
                     )
                 )
 
-        for hwnd in new_windows:
-            if not _looks_like_open_with(hwnd):
-                continue
+        candidates = [hwnd for hwnd in new_windows if _looks_like_open_with(hwnd)]
+        foreground = _user32().GetForegroundWindow()
+        if (
+            foreground
+            and foreground not in self.known
+            and foreground not in candidates
+            and _window_exe(foreground) not in ("pythonw.exe", "python.exe")
+        ):
+            # 点完「打开方式」后，对话框一般就是前台窗口；不管类名/可见性都当候选
+            left, top, width, height = _window_rect(foreground)
+            if width >= 120 and height >= 80:
+                candidates.append(foreground)
+                if self.moves == 0:
+                    _log(
+                        "[fg] hwnd=%s pid=%s exe=%s class=%s visible=%s rect=(%d,%d,%dx%d) title=%r"
+                        % (
+                            foreground,
+                            _window_pid(foreground),
+                            _window_exe(foreground),
+                            _class_name(foreground),
+                            bool(_user32().IsWindowVisible(foreground)),
+                            left,
+                            top,
+                            width,
+                            height,
+                            _window_title(foreground),
+                        )
+                    )
+
+        for hwnd in candidates:
             self.found += 1
             target = _target_pos(hwnd, self.anchor)
             if target is None:
