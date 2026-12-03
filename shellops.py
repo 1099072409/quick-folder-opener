@@ -53,8 +53,12 @@ def _user32():
     return ctypes.windll.user32
 
 
-def _visible_windows() -> set[int]:
-    """当前所有可见顶层窗口的句柄。"""
+def _top_windows() -> set[int]:
+    """所有顶层窗口句柄。
+
+    故意**不**按 IsWindowVisible 过滤：Win10/11 的「打开方式」有时是个不可见的
+    宿主窗口（内容由子窗口画），过滤掉就永远找不到。
+    """
     import ctypes
     from ctypes import wintypes
 
@@ -63,12 +67,21 @@ def _visible_windows() -> set[int]:
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def callback(hwnd, _lparam):
-        if user32.IsWindowVisible(hwnd):
-            handles.add(int(hwnd))
+        handles.add(int(hwnd))
         return True
 
     user32.EnumWindows(callback_type(callback), 0)
     return handles
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    import ctypes
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
+        return (0, 0, 0, 0)
+    return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
 
 
 def _class_name(hwnd: int) -> str:
@@ -167,8 +180,12 @@ def _looks_like_open_with(hwnd: int) -> bool:
     """新冒出来的窗口是不是「打开方式」对话框。
 
     Win7/老版本是 #32770 经典对话框；Win10 1809+ 换成 OpenWith.exe 宿主，
-    标题变成「选择一个应用以打开 .md 文件」，类名也不是 #32770 了。
+    标题是「选择一个应用以打开 .md 文件」，类名也不一定是 #32770。
+    另有一个 16x16 的 RunDLL 隐藏桩窗口，靠尺寸门槛排掉。
     """
+    left, top, width, height = _window_rect(hwnd)
+    if width < 200 or height < 120:
+        return False
     if _class_name(hwnd) == "#32770":
         return True
     title = _window_title(hwnd).strip()
@@ -182,14 +199,7 @@ def _looks_like_open_with(hwnd: int) -> bool:
 
 def _target_pos(hwnd: int, anchor: QPoint) -> tuple[int, int] | None:
     """对话框应该出现的位置：anchor 所在屏幕的中间偏上（物理像素）。"""
-    import ctypes
-    from ctypes import wintypes
-
-    rect = wintypes.RECT()
-    if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
-        return None
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
+    left, top, width, height = _window_rect(hwnd)
     if width <= 0 or height <= 0:
         return None
 
@@ -198,28 +208,23 @@ def _target_pos(hwnd: int, anchor: QPoint) -> tuple[int, int] | None:
         return None
     area = screen.availableGeometry()
     ratio = float(screen.devicePixelRatio() or 1.0)
-    left = int(area.x() * ratio)
-    top = int(area.y() * ratio)
+    area_left = int(area.x() * ratio)
+    area_top = int(area.y() * ratio)
     area_w = int(area.width() * ratio)
     area_h = int(area.height() * ratio)
     return (
-        left + max(0, (area_w - width) // 2),
-        top + max(0, (area_h - height) // 3),
+        area_left + max(0, (area_w - width) // 2),
+        area_top + max(0, (area_h - height) // 3),
     )
 
 
 def _window_pos(hwnd: int) -> tuple[int, int]:
-    import ctypes
-    from ctypes import wintypes
-
-    rect = wintypes.RECT()
-    if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
-        return (-9999, -9999)
-    return rect.left, rect.top
+    left, top, _width, _height = _window_rect(hwnd)
+    return (left, top) if (left or top) else (-9999, -9999)
 
 
 def _log(message: str) -> None:
-    """诊断日志：userdata/openwith.log，只在排查多屏定位时有用。"""
+    """诊断日志：userdata/openwith.log（排查多屏定位时用）。"""
     try:
         import store
 
@@ -234,7 +239,7 @@ def _log(message: str) -> None:
 
 
 class _DialogMover(QObject):
-    """盯着新冒出来的对话框，把它按在鼠标所在屏幕上（系统默认总放主屏）。"""
+    """盯着新冒出来的窗口，把「打开方式」对话框按在鼠标所在屏幕上。"""
 
     def __init__(self, known: set[int], anchor: QPoint, pid: int = 0) -> None:
         super().__init__()
@@ -257,61 +262,58 @@ class _DialogMover(QObject):
         )
         self.timer.start()
 
-    def _find(self) -> int:
-        new_windows = _visible_windows() - self.known
-        if self.pid:
-            for hwnd in new_windows:
-                if _window_pid(hwnd) == self.pid:
-                    return hwnd
-        for hwnd in new_windows:
-            if _looks_like_open_with(hwnd):
-                return hwnd
-        return 0
-
     def _tick(self) -> None:
         self.tries += 1
-        hwnd = self._find()
-        if hwnd:
+        new_windows = _top_windows() - self.known
+
+        if new_windows != self.last_new:
+            self.last_new = new_windows
+            for hwnd in new_windows:
+                left, top, width, height = _window_rect(hwnd)
+                _log(
+                    "[new] hwnd=%s pid=%s exe=%s class=%s visible=%s rect=(%d,%d,%dx%d) title=%r"
+                    % (
+                        hwnd,
+                        _window_pid(hwnd),
+                        _window_exe(hwnd),
+                        _class_name(hwnd),
+                        bool(_user32().IsWindowVisible(hwnd)),
+                        left,
+                        top,
+                        width,
+                        height,
+                        _window_title(hwnd),
+                    )
+                )
+
+        for hwnd in new_windows:
+            if not _looks_like_open_with(hwnd):
+                continue
             self.found += 1
             target = _target_pos(hwnd, self.anchor)
-            if target is not None:
-                current = _window_pos(hwnd)
-                if abs(current[0] - target[0]) > 4 or abs(current[1] - target[1]) > 4:
-                    _user32().SetWindowPos(
-                        hwnd, None, target[0], target[1], 0, 0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    )
-                    self.moves += 1
-                    if self.moves <= 6:
-                        _log(
-                            "[move] hwnd=%s pid=%s from=%s to=%s class=%s title=%r"
-                            % (
-                                hwnd,
-                                _window_pid(hwnd),
-                                current,
-                                target,
-                                _class_name(hwnd),
-                                _window_title(hwnd),
-                            )
-                        )
-        else:
-            # 没认出来时把新窗口记下来（只在集合变化时写，避免刷屏）
-            current = _visible_windows() - self.known
-            if current != self.last_new:
-                self.last_new = current
-                for hwnd in current:
+            if target is None:
+                continue
+            current = _window_pos(hwnd)
+            if abs(current[0] - target[0]) > 4 or abs(current[1] - target[1]) > 4:
+                _user32().SetWindowPos(
+                    hwnd, None, target[0], target[1], 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+                self.moves += 1
+                if self.moves <= 8:
                     _log(
-                        "[new] hwnd=%s pid=%s exe=%s class=%s title=%r"
+                        "[move] hwnd=%s pid=%s from=%s to=%s class=%s title=%r"
                         % (
                             hwnd,
                             _window_pid(hwnd),
-                            _window_exe(hwnd),
+                            current,
+                            target,
                             _class_name(hwnd),
                             _window_title(hwnd),
                         )
                     )
 
-        if self.tries > 50:  # 盯 6 秒，够对话框显示 + 自己再居中一次
+        if self.tries > 125:  # 盯 15 秒：UWP 宿主启动慢的时候也够
             self.timer.stop()
             _log(
                 "[stop] tries=%d found=%d moves=%d" % (self.tries, self.found, self.moves)
@@ -340,7 +342,7 @@ def open_with_dialog(path: str) -> bool:
         return False
     target = os.path.normpath(path)
     anchor = QCursor.pos()
-    known = _visible_windows()
+    known = _top_windows()
     try:
         process = QProcess()
         process.finished.connect(lambda *_: _launched.remove(process) if process in _launched else None)
