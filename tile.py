@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import icons
+import shellops
 from fileops import format_size, selected_summary
 from pathbar import PathBar
 from PySide6.QtCore import (
@@ -503,7 +504,28 @@ class FolderTile(QFrame):
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
 
+    def _extract(self, archive: str, dest: str) -> None:
+        process = shellops.start_extract(archive, dest, self)
+        if process is None:
+            self.notice.emit("没找到 WinRAR / UnRAR，可以先用「打开方式」挑一个解压工具")
+            return
+        self._extract_proc = process
+        self.notice.emit(f"正在解压到 {dest}")
+
+        def done(code: int, _status) -> None:
+            QTimer.singleShot(800, self.refresh)
+            if code == 0:
+                self.notice.emit("解压完成")
+            else:
+                self.notice.emit(f"解压结束（退出码 {code}）")
+
+        process.finished.connect(done)
+
     def _show_menu(self, global_pos: QPoint, paths: list[str]) -> None:
+        self._build_menu(paths).exec(global_pos)
+
+    def _build_menu(self, paths: list[str]) -> QMenu:
+        """把右键菜单搭好返回，便于测试时不弹窗。"""
         menu = QMenu(self)
         if paths:
             first = paths[0]
@@ -515,6 +537,24 @@ class FolderTile(QFrame):
             copy_path_action = QAction("复制路径", menu)
             copy_path_action.triggered.connect(lambda: QApplication.clipboard().setText(first))
             menu.addAction(open_action)
+            if not is_dir:
+                openas_action = QAction("打开方式…", menu)
+                openas_action.triggered.connect(
+                    lambda: shellops.open_with_dialog(first)
+                )
+                menu.addAction(openas_action)
+            if not is_dir and shellops.is_archive(first):
+                stem = shellops.archive_stem(first)
+                extract_here = QAction("用 WinRAR 解压到当前文件夹", menu)
+                extract_here.triggered.connect(
+                    lambda: self._extract(first, self.current_path)
+                )
+                extract_sub = QAction(f"用 WinRAR 解压到「{stem}」", menu)
+                extract_sub.triggered.connect(
+                    lambda: self._extract(first, os.path.join(self.current_path, stem))
+                )
+                menu.addAction(extract_here)
+                menu.addAction(extract_sub)
             menu.addAction(reveal_action)
             menu.addAction(copy_path_action)
             menu.addSeparator()
@@ -553,4 +593,4 @@ class FolderTile(QFrame):
             menu.addAction(label, slot)
         menu.addSeparator()
         menu.addAction("移除此文件夹", self._emit_close)
-        menu.exec(global_pos)
+        return menu
