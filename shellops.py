@@ -12,7 +12,8 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QObject, QPoint, QProcess, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication
 
 ARCHIVE_EXTS = {
     ".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".xz", ".txz",
@@ -38,6 +39,143 @@ def archive_stem(path: str) -> str:
     return os.path.splitext(name)[0]
 
 
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+
+_movers: list["_DialogMover"] = []
+
+
+def _user32():
+    import ctypes
+
+    return ctypes.windll.user32
+
+
+def _visible_windows() -> set[int]:
+    """当前所有可见顶层窗口的句柄。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = _user32()
+    handles: set[int] = set()
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def callback(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            handles.add(int(hwnd))
+        return True
+
+    user32.EnumWindows(callback_type(callback), 0)
+    return handles
+
+
+def _class_name(hwnd: int) -> str:
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(256)
+    _user32().GetClassNameW(hwnd, buffer, 256)
+    return buffer.value
+
+
+def _move_to_anchor(hwnd: int, anchor: QPoint) -> bool:
+    """把窗口挪到 anchor 所在屏幕的中间偏上。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = _user32()
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return False
+    width = rect.right - rect.left
+    height = rect.bottom - rect.top
+    if width <= 0 or height <= 0:
+        return False
+
+    screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+    if screen is None:
+        return False
+    area = screen.availableGeometry()
+    ratio = float(screen.devicePixelRatio() or 1.0)
+    left = int(area.x() * ratio)
+    top = int(area.y() * ratio)
+    area_w = int(area.width() * ratio)
+    area_h = int(area.height() * ratio)
+    x = left + max(0, (area_w - width) // 2)
+    y = top + max(0, (area_h - height) // 3)
+    user32.SetWindowPos(
+        hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    )
+    return True
+
+
+OPEN_WITH_TITLES = (
+    "打开方式",
+    "你要如何打开这个文件",
+    "how do you want to open this file",
+    "open with",
+)
+
+
+def _window_title(hwnd: int) -> str:
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(256)
+    _user32().GetWindowTextW(hwnd, buffer, 256)
+    return buffer.value
+
+
+def _looks_like_open_with(hwnd: int) -> bool:
+    """新冒出来的窗口是不是「打开方式」对话框（Win10 是 #32770，Win11 可能是 XAML 宿主）。"""
+    if _class_name(hwnd) == "#32770":
+        return True
+    title = _window_title(hwnd).strip().lower()
+    if not title:
+        return False
+    return any(key in title for key in OPEN_WITH_TITLES)
+
+
+class _DialogMover(QObject):
+    """盯着新冒出来的对话框，把它搬到鼠标所在屏幕（系统默认总放主屏）。"""
+
+    def __init__(self, known: set[int], anchor: QPoint) -> None:
+        super().__init__()
+        self.known = known
+        self.anchor = anchor
+        self.tries = 0
+        self.moves = 0
+        self.timer = QTimer(self)
+        self.timer.setInterval(120)
+        self.timer.timeout.connect(self._tick)
+
+    def start(self) -> None:
+        self.timer.start()
+
+    def _find(self) -> int:
+        for hwnd in _visible_windows() - self.known:
+            if _looks_like_open_with(hwnd):
+                return hwnd
+        return 0
+
+    def _tick(self) -> None:
+        self.tries += 1
+        hwnd = self._find()
+        if hwnd and _move_to_anchor(hwnd, self.anchor):
+            self.moves += 1
+            if self.moves >= 3:  # 有的对话框显示后会自己再居中一次，多搬两下
+                self.timer.stop()
+        elif self.tries > 30:
+            self.timer.stop()
+
+
+def _watch_dialog(known: set[int], anchor: QPoint) -> None:
+    mover = _DialogMover(known, anchor)
+    _movers.append(mover)
+    if len(_movers) > 5:
+        _movers.pop(0)
+    mover.start()
+
+
 def open_with_dialog(path: str) -> bool:
     """弹出系统的「打开方式」对话框。
 
@@ -51,12 +189,18 @@ def open_with_dialog(path: str) -> bool:
     if not path or not os.path.exists(path):
         return False
     target = os.path.normpath(path)
+    anchor = QCursor.pos()
+    known = _visible_windows()
     try:
         if QProcess.startDetached("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target]):
+            _watch_dialog(known, anchor)
             return True
     except Exception:  # noqa: BLE001
         pass
-    return _open_with_dialog_api(target)
+    if _open_with_dialog_api(target):
+        _watch_dialog(known, anchor)
+        return True
+    return False
 
 
 def _open_with_dialog_api(path: str) -> bool:
