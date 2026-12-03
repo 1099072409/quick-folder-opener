@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import clipboard_win
 import fileops
 from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
@@ -834,17 +835,42 @@ class MainWindow(QMainWindow):
                 if not paths:
                     self.status.showMessage("先选中要复制/剪切的文件", 3000)
                     return
+                cut = operation == "cut"
                 self._clipboard_paths = list(paths)
-                self._clipboard_cut = operation == "cut"
-                verb = "剪切" if self._clipboard_cut else "复制"
-                self.status.showMessage(f"已{verb} {len(paths)} 项，打开目标卡片后按 Ctrl+V 粘贴", 3500)
+                self._clipboard_cut = cut
+                verb = "剪切" if cut else "复制"
+                if clipboard_win.set_file_clipboard(paths, cut=cut):
+                    self.status.showMessage(
+                        f"已{verb} {len(paths)} 项，可在资源管理器或本程序粘贴", 4000
+                    )
+                else:
+                    self.status.showMessage(
+                        f"已{verb} {len(paths)} 项（系统剪贴板不可用，仅本程序内可粘贴）",
+                        4500,
+                    )
 
             elif operation == "paste":
-                if not self._clipboard_paths:
-                    self.status.showMessage("文件剪贴板是空的（先用 Ctrl+C / Ctrl+X）", 3500)
-                    return
-                paths = list(self._clipboard_paths)
-                cut = self._clipboard_cut
+                system_paths, system_cut = clipboard_win.get_file_clipboard()
+                if system_paths and not any(os.path.exists(p) for p in system_paths):
+                    system_paths = []
+                from_system = bool(system_paths)
+                if from_system:
+                    paths = list(system_paths)
+                    cut = bool(system_cut)
+                else:
+                    existing = [p for p in self._clipboard_paths if os.path.exists(p)]
+                    if not existing:
+                        if self._clipboard_paths:
+                            self._clipboard_paths = []
+                            self._clipboard_cut = False
+                            self.status.showMessage("剪贴板里的文件已经不在原位置了", 4000)
+                        else:
+                            self.status.showMessage(
+                                "剪贴板里没有文件（本程序或资源管理器都可以先复制）", 4000
+                            )
+                        return
+                    paths = existing
+                    cut = self._clipboard_cut
                 drop_filter = getattr(tile, "_dnd_filter", None)
                 if drop_filter is not None:
                     # 复用拖拽的后台传输：大文件夹不会卡界面，带进度与取消
@@ -852,6 +878,7 @@ class MainWindow(QMainWindow):
                         paths,
                         tile.current_path,
                         Qt.DropAction.MoveAction if cut else Qt.DropAction.CopyAction,
+                        clear_clipboard=from_system and cut,
                     )
                     if not started:
                         return
@@ -872,6 +899,8 @@ class MainWindow(QMainWindow):
                     self.status.showMessage(f"已{verb} {count} 项到当前文件夹", 3500)
                     for error in result["errors"][:5]:
                         self.status.showMessage(error, 6000)
+                    if from_system and cut and not result["errors"]:
+                        clipboard_win.clear_if_unchanged(paths)
                 if cut:
                     self._clipboard_paths = []
                     self._clipboard_cut = False

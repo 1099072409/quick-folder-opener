@@ -17,6 +17,7 @@ import threading
 from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QProgressDialog
 
+import clipboard_win
 import fileops
 
 
@@ -137,7 +138,13 @@ class PaneDropFilter(QObject):
         self.window.status.showMessage(f"已新建组并打开 {len(paths)} 个文件夹", 3000)
 
     # ------------------------------------------------------------------ 传输
-    def _start_transfer(self, paths: list[str], target: str, action: Qt.DropAction) -> bool:
+    def _start_transfer(
+        self,
+        paths: list[str],
+        target: str,
+        action: Qt.DropAction,
+        clear_clipboard: bool = False,
+    ) -> bool:
         if self._busy():
             self.window.status.showMessage("上一个文件操作还在进行中，请稍候…", 3000)
             return False
@@ -160,7 +167,11 @@ class PaneDropFilter(QObject):
         self._progress.show()
 
         worker = _TransferWorker(paths, target, move, self.window)
-        worker.done.connect(lambda result: self._finish(result, worker, target, move))
+        worker.done.connect(
+            lambda result: self._finish(
+                result, worker, target, move, clear_clipboard
+            )
+        )
         self._worker = worker
         worker.start()
         return True
@@ -171,7 +182,14 @@ class PaneDropFilter(QObject):
         self._worker.cancel()
         self.window.status.showMessage("正在取消，请稍候…", 3000)
 
-    def _finish(self, result: dict, worker: _TransferWorker, target: str, move: bool) -> None:
+    def _finish(
+        self,
+        result: dict,
+        worker: _TransferWorker,
+        target: str,
+        move: bool,
+        clear_clipboard: bool = False,
+    ) -> None:
         self._worker = None
         if self._progress is not None:
             try:
@@ -194,6 +212,13 @@ class PaneDropFilter(QObject):
             QTimer.singleShot(450, lambda: self._select(new_paths))
 
         count = result.get("copied", 0) + result.get("moved", 0)
+        if (
+            clear_clipboard
+            and move
+            and not result.get("cancelled")
+            and not result.get("errors")
+        ):
+            clipboard_win.clear_if_unchanged(worker.paths)
         verb = "移动" if move else "复制"
         name = os.path.basename(target.rstrip("\\/")) or target
         if result.get("cancelled"):
