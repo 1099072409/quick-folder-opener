@@ -504,6 +504,10 @@ class FolderTile(QFrame):
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
 
+    def _open_with(self, path: str) -> None:
+        if not shellops.open_with_dialog(path):
+            self.notice.emit("打不开「打开方式」对话框，可以改用「在资源管理器中显示」")
+
     def _extract(self, archive: str, dest: str) -> None:
         process = shellops.start_extract(archive, dest, self)
         if process is None:
@@ -539,9 +543,7 @@ class FolderTile(QFrame):
             menu.addAction(open_action)
             if not is_dir:
                 openas_action = QAction("打开方式…", menu)
-                openas_action.triggered.connect(
-                    lambda: shellops.open_with_dialog(first)
-                )
+                openas_action.triggered.connect(lambda: self._open_with(first))
                 menu.addAction(openas_action)
             if not is_dir and shellops.is_archive(first):
                 stem = shellops.archive_stem(first)

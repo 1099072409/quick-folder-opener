@@ -39,19 +39,47 @@ def archive_stem(path: str) -> str:
 
 
 def open_with_dialog(path: str) -> bool:
-    """弹出系统「打开方式」对话框；失败返回 False。"""
+    """弹出系统的「打开方式」对话框。
+
+    注意：`ShellExecuteW(..., "openas", ...)` 对**已有关联**的文件会直接返回
+    `SE_ERR_NOASSOC(31)` 而不弹窗（这就是「点了没反应」的原因），所以这里走
+    shell32 的 `OpenAs_RunDLL`——资源管理器右键「打开方式」用的同一个入口，
+    Win7~Win11 都能弹出对话框。
+    """
     if not sys.platform.startswith("win"):
         return False
+    if not path or not os.path.exists(path):
+        return False
+    target = os.path.normpath(path)
+    try:
+        if QProcess.startDetached("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target]):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return _open_with_dialog_api(target)
+
+
+def _open_with_dialog_api(path: str) -> bool:
+    """备用：直接调 SHOpenWithDialog（它是模态的，放后台线程里等）。"""
     try:
         import ctypes
+        import threading
         from ctypes import wintypes
 
+        class OpenAsInfo(ctypes.Structure):
+            _fields_ = [
+                ("pcszFile", wintypes.LPCWSTR),
+                ("pcszClass", wintypes.LPCWSTR),
+                ("oaifInFlags", ctypes.c_ulong),
+            ]
+
         shell32 = ctypes.windll.shell32
-        shell32.ShellExecuteW.restype = ctypes.c_void_p
-        result = shell32.ShellExecuteW(
-            None, "openas", wintypes.LPCWSTR(path), None, None, 1
-        )
-        return bool(result) and int(result) > 32
+        info = OpenAsInfo(path, None, 0x1 | 0x4)  # 允许注册 + 选择后直接打开
+        threading.Thread(
+            target=lambda: shell32.SHOpenWithDialog(None, ctypes.byref(info)),
+            daemon=True,
+        ).start()
+        return True
     except Exception:  # noqa: BLE001
         return False
 
