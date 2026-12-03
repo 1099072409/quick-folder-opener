@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import os
-
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
@@ -18,8 +16,6 @@ from PySide6.QtWidgets import (
     QToolButton,
     QWidget,
 )
-
-from tile import FolderTile, dir_display_name
 
 TAB_WIDTH = 174
 TAB_HEIGHT = 30
@@ -50,15 +46,15 @@ class ElidedText(QLabel):
 
 
 class TabItem(QFrame):
-    """一个标签：文件夹图标 + 名称 + 关闭按钮。"""
+    """一个组标签：组图标 + 组名 + 关闭按钮。"""
 
     activated = Signal(object)
     closeRequested = Signal(object)
     contextRequested = Signal(object, QPoint)
 
-    def __init__(self, tile: FolderTile, parent: QWidget | None = None) -> None:
+    def __init__(self, workspace, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.tile = tile
+        self.workspace = workspace
         self.setObjectName("TabItem")
         self.setProperty("active", False)
         self.setFixedSize(TAB_WIDTH, TAB_HEIGHT)
@@ -74,7 +70,7 @@ class TabItem(QFrame):
         self.icon.setPixmap(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon).pixmap(16, 16)
         )
-        self.title = ElidedText(dir_display_name(tile.root_path), self)
+        self.title = ElidedText(workspace.name, self)
         self.title.setObjectName("TabTitle")
 
         self.close_btn = QToolButton(self)
@@ -82,14 +78,20 @@ class TabItem(QFrame):
         self.close_btn.setText("✕")
         self.close_btn.setFixedSize(17, 17)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.close_btn.setToolTip("关闭该标签（Ctrl+W）")
+        self.close_btn.setToolTip("关闭该组（Ctrl+W）")
         self.close_btn.clicked.connect(lambda: self.closeRequested.emit(self))
 
         row.addWidget(self.icon)
         row.addWidget(self.title, 1)
         row.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.setToolTip(tile.root_path)
+        self.setToolTip(self._tooltip())
+
+    def _tooltip(self) -> str:
+        paths = [tile.root_path for tile in self.workspace.tiles]
+        if not paths:
+            return self.workspace.name
+        return self.workspace.name + "\n" + "\n".join(paths)
 
     def set_active(self, active: bool) -> None:
         if self.property("active") == active:
@@ -148,7 +150,7 @@ class TabStrip(QWidget):
         self.add_btn = QToolButton(self.container)
         self.add_btn.setObjectName("AddTab")
         self.add_btn.setText("＋")
-        self.add_btn.setToolTip("添加文件夹（Ctrl+T），也可以直接把文件夹拖进窗口")
+        self.add_btn.setToolTip("新建组：选一个文件夹作为该组的第一项（Ctrl+T 是添加到当前组）")
         self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_btn.setFixedSize(34, TAB_HEIGHT)
         self.add_btn.clicked.connect(self.addRequested)
@@ -158,8 +160,8 @@ class TabStrip(QWidget):
         self.scroll.viewport().installEventFilter(self)
 
     # ------------------------------------------------------------------ 操作
-    def add_tab(self, tile: FolderTile) -> TabItem:
-        item = TabItem(tile, self.container)
+    def add_tab(self, workspace) -> TabItem:
+        item = TabItem(workspace, self.container)
         item.activated.connect(self.activated)
         item.closeRequested.connect(self.closeRequested)
         item.contextRequested.connect(self.contextRequested)
@@ -189,12 +191,8 @@ class TabStrip(QWidget):
             self.scroll.ensureWidgetVisible(self.items[index], 0, 0)
 
     def update_title(self, item: TabItem) -> None:
-        tile = item.tile
-        item.title.setFullText(dir_display_name(tile.current_path))
-        if os.path.normcase(tile.current_path) != os.path.normcase(tile.root_path):
-            item.setToolTip(f"当前：{tile.current_path}\n打开自：{tile.root_path}")
-        else:
-            item.setToolTip(tile.current_path)
+        item.title.setFullText(item.workspace.name)
+        item.setToolTip(item._tooltip())
 
     def index_of(self, item: TabItem) -> int:
         return self.items.index(item) if item in self.items else -1

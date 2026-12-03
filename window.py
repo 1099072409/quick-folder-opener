@@ -33,15 +33,26 @@ from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from store import save_state
 from tabs import TabItem, TabStrip
-from tile import FolderTile, normalize_dir, open_in_explorer
+from tile import FolderTile, normalize_dir
 from theme import QSS
+
+
+class Workspace:
+    """一个组：若干平铺的文件夹卡片 + 组内当前激活索引。"""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.tiles: list[FolderTile] = []
+        self.active = 0
+        self.unavailable: list[dict] = []
 
 
 class MainWindow(QMainWindow):
     def __init__(self, state: dict) -> None:
         super().__init__()
         self._state = state
-        self.tiles: list[FolderTile] = []
+        self.workspaces: list[Workspace] = []
+        self._ws_index = -1
         self._active = -1
         self.mode = state.get("mode", "tile")
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
@@ -52,7 +63,6 @@ class MainWindow(QMainWindow):
         self.default_view_mode = state.get("view_mode", "list")
         self._clipboard_paths: list[str] = []
         self._clipboard_cut = False
-        self._unavailable_tabs: list[dict] = []
         self.min_tile_width = int(state.get("min_tile_width", 340))
         self._max_cols = 1
         self._last_layout_key = None
@@ -84,6 +94,18 @@ class MainWindow(QMainWindow):
         self._build_shortcuts()
         self._restore_session()
 
+    # ================================================================== 组
+    @property
+    def current_workspace(self) -> Workspace | None:
+        if 0 <= self._ws_index < len(self.workspaces):
+            return self.workspaces[self._ws_index]
+        return None
+
+    @property
+    def tiles(self) -> list[FolderTile]:
+        workspace = self.current_workspace
+        return workspace.tiles if workspace else []
+
     # ================================================================== 构建
     def _build_ui(self) -> None:
         central = QWidget(self)
@@ -94,10 +116,10 @@ class MainWindow(QMainWindow):
 
         # ---------- 标签条 ----------
         self.tab_strip = TabStrip(central)
-        self.tab_strip.activated.connect(self._on_tab_activated)
-        self.tab_strip.closeRequested.connect(self._on_tab_close)
-        self.tab_strip.contextRequested.connect(self._show_tab_menu)
-        self.tab_strip.addRequested.connect(self.add_folder_dialog)
+        self.tab_strip.activated.connect(self._on_group_tab_activated)
+        self.tab_strip.closeRequested.connect(self._on_group_tab_close)
+        self.tab_strip.contextRequested.connect(self._show_group_tab_menu)
+        self.tab_strip.addRequested.connect(self.new_group_dialog)
 
         # ---------- 工具栏 ----------
         bar = QWidget(central)
@@ -265,6 +287,7 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence(seq), self, activated=slot)
 
         sc("Ctrl+T", self.add_folder_dialog)
+        sc("Ctrl+Shift+T", self.new_group_dialog)
         sc("Ctrl+W", self.close_active)
         sc("Ctrl+R", self.refresh_active)
         sc("Ctrl+Shift+R", self.refresh_all)
@@ -281,12 +304,124 @@ class MainWindow(QMainWindow):
         for i in range(1, 10):
             sc(f"Ctrl+{i}", lambda idx=i - 1: self._jump_to(idx))
 
+    # ================================================================== 组
+    def _next_group_name(self) -> str:
+        existing = {ws.name for ws in self.workspaces}
+        index = 1
+        while f"组 {index}" in existing:
+            index += 1
+        return f"组 {index}"
+
+    def _unique_group_name(self, base: str) -> str:
+        existing = {ws.name for ws in self.workspaces}
+        base = (base or "组").strip() or "组"
+        if base not in existing:
+            return base
+        index = 2
+        while f"{base} ({index})" in existing:
+            index += 1
+        return f"{base} ({index})"
+
+    def _create_workspace(self, name: str, switch: bool = True) -> Workspace:
+        workspace = Workspace(name)
+        self.workspaces.append(workspace)
+        self.tab_strip.add_tab(workspace)
+        if switch:
+            self._ws_index = len(self.workspaces) - 1
+            self._active = -1
+            self.tab_strip.set_active(self._ws_index)
+            self._last_layout_key = None
+            self._reflow()
+            self._update_counter()
+            self._schedule_save()
+        return workspace
+
+    def _switch_workspace(self, index: int, force: bool = False) -> None:
+        if not (0 <= index < len(self.workspaces)):
+            return
+        if index == self._ws_index and not force:
+            if self.tiles:
+                self._set_active(self._active, scroll=False)
+            return
+        previous = self.current_workspace
+        if previous is not None:
+            for tile in previous.tiles:
+                self.grid.removeWidget(tile)
+                tile.hide()
+        self._ws_index = index
+        workspace = self.workspaces[index]
+        if workspace.tiles:
+            self._active = max(0, min(workspace.active, len(workspace.tiles) - 1))
+        else:
+            self._active = -1
+        self.tab_strip.set_active(index)
+        self._last_layout_key = None
+        self._reflow()
+        if workspace.tiles:
+            for i, tile in enumerate(workspace.tiles):
+                tile.set_active(i == self._active)
+            self.status.showMessage(workspace.tiles[self._active].current_path)
+        elif workspace.unavailable:
+            self.status.showMessage(f"「{workspace.name}」里的文件夹当前都不可用", 5000)
+        self._update_counter()
+        self._schedule_save()
+
+    def _update_tab_tooltip(self, workspace: Workspace) -> None:
+        try:
+            index = self.workspaces.index(workspace)
+        except ValueError:
+            return
+        if 0 <= index < len(self.tab_strip.items):
+            self.tab_strip.update_title(self.tab_strip.items[index])
+
+    def _connect_tile(self, tile: FolderTile) -> None:
+        tile.closeRequested.connect(self.remove_tile)
+        tile.activated.connect(self._on_tile_activated)
+        tile.pathChanged.connect(self._on_tile_path_changed)
+        tile.operationRequested.connect(self._run_file_op)
+        tile.sortRequested.connect(self._set_sort)
+        tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
+        tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
+
+    def open_folders_as_new_group(self, paths: list[str]) -> Workspace | None:
+        return self.open_paths_as_new_group(self._next_group_name(), paths)
+
+    def new_group_dialog(self) -> None:
+        tile = self._active_tile()
+        start = tile.current_path if tile else QDir.homePath()
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "新建组：选择第一个文件夹",
+            start,
+            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
+        )
+        if path:
+            self.open_paths_as_new_group(self._next_group_name(), [path])
+
+    def open_paths_as_new_group(self, name: str, paths: list[str]) -> Workspace | None:
+        folders = [normalize_dir(p) for p in paths if p and os.path.isdir(p)]
+        if not folders:
+            self.status.showMessage("没有可打开的文件夹", 3000)
+            return None
+        workspace = self._create_workspace(self._unique_group_name(name), switch=False)
+        self._ws_index = len(self.workspaces) - 1
+        self._active = -1
+        self.tab_strip.set_active(self._ws_index)
+        self._last_layout_key = None
+        self._reflow()
+        first = True
+        for folder in folders:
+            self.add_folder(folder, activate=first)
+            first = False
+        if not workspace.tiles:
+            self._remove_workspace(self._ws_index)
+            return None
+        return workspace
+
     # ================================================================== 增删
     def add_folder_dialog(self) -> None:
-        if 0 <= self._active < len(self.tiles):
-            start = self.tiles[self._active].current_path
-        else:
-            start = QDir.homePath()
+        tile = self._active_tile()
+        start = tile.current_path if tile else QDir.homePath()
         path = QFileDialog.getExistingDirectory(
             self,
             "选择要打开的文件夹",
@@ -302,11 +437,18 @@ class MainWindow(QMainWindow):
             return False
 
         norm = normalize_dir(path)
-        for i, tile in enumerate(self.tiles):
+        workspace = self.current_workspace
+        if workspace is None:
+            workspace = self._create_workspace(self._next_group_name(), switch=False)
+            self._ws_index = len(self.workspaces) - 1
+            self._active = -1
+            self.tab_strip.set_active(self._ws_index)
+
+        for i, tile in enumerate(workspace.tiles):
             if os.path.normcase(tile.root_path) == os.path.normcase(norm):
                 if activate:
                     self._set_active(i)
-                self.status.showMessage(f"该文件夹已打开：{norm}", 3000)
+                self.status.showMessage(f"该文件夹已在本组打开：{norm}", 3000)
                 return False
 
         tile = FolderTile(
@@ -317,25 +459,19 @@ class MainWindow(QMainWindow):
             sort_desc=self.sort_desc,
             view_mode=self.default_view_mode,
         )
-        tile.closeRequested.connect(self.remove_tile)
-        tile.activated.connect(self._on_tile_activated)
-        tile.pathChanged.connect(self._on_tile_path_changed)
-        tile.operationRequested.connect(self._run_file_op)
-        tile.sortRequested.connect(self._set_sort)
-        tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
-        tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
-        self.tiles.append(tile)
-        self.tab_strip.add_tab(tile)
-        self._unavailable_tabs = [
+        self._connect_tile(tile)
+        workspace.tiles.append(tile)
+        workspace.unavailable = [
             entry
-            for entry in self._unavailable_tabs
+            for entry in workspace.unavailable
             if self._tab_key(entry) != os.path.normcase(norm)
         ]
+        self._update_tab_tooltip(workspace)
         # QFileSystemModel 只有 setRootPath 之后才会真正扫描并监听该目录
         self.model.setRootPath(norm)
 
         if activate:
-            self._set_active(len(self.tiles) - 1)
+            self._set_active(len(workspace.tiles) - 1)
         self._last_layout_key = None
         self._schedule_reflow()
         self._schedule_save()
@@ -364,89 +500,145 @@ class MainWindow(QMainWindow):
             return False
 
     def remove_tile(self, tile: FolderTile) -> None:
-        if tile not in self.tiles:
+        workspace = self.current_workspace
+        if workspace is None or tile not in workspace.tiles:
             return
         if self._tile_busy(tile):
             self.status.showMessage("该卡片正在复制/移动文件，请等完成后再关闭", 4000)
             return
-        index = self.tiles.index(tile)
-        self.tiles.pop(index)
-
-        item = self.tab_strip.items[index] if index < len(self.tab_strip.items) else None
-        if item is not None:
-            self.tab_strip.remove_tab(item)
+        index = workspace.tiles.index(tile)
+        workspace.tiles.pop(index)
 
         self.grid.removeWidget(tile)
         tile.setParent(None)
         tile.deleteLater()
 
-        if self.tiles:
-            self._active = min(index, len(self.tiles) - 1)
-            self._set_active(self._active, scroll=False)
+        if workspace.tiles:
+            workspace.active = min(index, len(workspace.tiles) - 1)
+            self._active = workspace.active
+            self._set_active(workspace.active, scroll=False)
+            self._update_tab_tooltip(workspace)
         else:
             self._active = -1
-            self.status.showMessage("已全部关闭，拖入文件夹或点击 ＋ 继续", 4000)
+            if workspace.unavailable:
+                self.status.showMessage(f"「{workspace.name}」里的文件夹当前都不可用", 5000)
+                self._last_layout_key = None
+                self._schedule_reflow()
+                self._update_counter()
+                self._update_tab_tooltip(workspace)
+                self._schedule_save()
+            else:
+                self._remove_workspace(self._ws_index, delete_tiles=False)
 
-        self._last_layout_key = None
-        self._schedule_reflow()
-        self._schedule_save()
+    def _remove_workspace(self, index: int, delete_tiles: bool = True) -> None:
+        if not (0 <= index < len(self.workspaces)):
+            return
+        workspace = self.workspaces[index]
+        if delete_tiles:
+            if any(self._tile_busy(tile) for tile in workspace.tiles):
+                self.status.showMessage("该组有卡片正在复制/移动文件，请等完成后再关闭", 4000)
+                return
+            for tile in list(workspace.tiles):
+                self.grid.removeWidget(tile)
+                tile.setParent(None)
+                tile.deleteLater()
+            workspace.tiles.clear()
+
+        if 0 <= index < len(self.tab_strip.items):
+            self.tab_strip.remove_tab(self.tab_strip.items[index])
+        self.workspaces.pop(index)
+
+        if not self.workspaces:
+            self._ws_index = -1
+            self._active = -1
+            self._last_layout_key = None
+            self._reflow()
+            self._update_counter()
+            self._schedule_save()
+            self.status.showMessage("已全部关闭，拖入文件夹或点击 ＋ 继续", 4000)
+            return
+
+        if index < self._ws_index:
+            self._ws_index -= 1
+        elif index == self._ws_index:
+            self._ws_index = min(index, len(self.workspaces) - 1)
+        self._switch_workspace(self._ws_index, force=True)
 
     def close_active(self) -> None:
-        if 0 <= self._active < len(self.tiles):
-            self.remove_tile(self.tiles[self._active])
+        if self.current_workspace is not None:
+            self._remove_workspace(self._ws_index)
 
     def close_others(self) -> None:
-        if not (0 <= self._active < len(self.tiles)):
+        keep = self.current_workspace
+        if keep is None:
             return
-        keep = self.tiles[self._active]
-        if any(self._tile_busy(tile) for tile in self.tiles if tile is not keep):
-            self.status.showMessage("有卡片正在复制/移动文件，请等完成后再关闭", 4000)
+        others = [ws for ws in self.workspaces if ws is not keep]
+        if any(self._tile_busy(tile) for ws in others for tile in ws.tiles):
+            self.status.showMessage("有组正在复制/移动文件，请等完成后再关闭", 4000)
             return
-        for tile in list(self.tiles):
-            if tile is not keep:
-                self.remove_tile(tile)
+        for workspace in list(self.workspaces):
+            if workspace is not keep:
+                self._remove_workspace(self.workspaces.index(workspace))
+        if keep in self.workspaces:
+            self._ws_index = self.workspaces.index(keep)
+            self._switch_workspace(self._ws_index, force=True)
 
     def close_all(self) -> None:
-        if any(self._tile_busy(tile) for tile in self.tiles):
-            self.status.showMessage("有卡片正在复制/移动文件，请等完成后再全部关闭", 4000)
+        if any(self._tile_busy(tile) for ws in self.workspaces for tile in ws.tiles):
+            self.status.showMessage("有组正在复制/移动文件，请等完成后再全部关闭", 4000)
             return
-        self._unavailable_tabs.clear()
-        for tile in list(self.tiles):
-            self.remove_tile(tile)
+        for workspace in self.workspaces:
+            for tile in list(workspace.tiles):
+                self.grid.removeWidget(tile)
+                tile.setParent(None)
+                tile.deleteLater()
+            workspace.tiles.clear()
+        self.workspaces.clear()
+        self.tab_strip.clear()
+        self._ws_index = -1
+        self._active = -1
+        self._last_layout_key = None
+        self._reflow()
+        self._update_counter()
+        self._schedule_save()
+        self.status.showMessage("已全部关闭，拖入文件夹或点击 ＋ 继续", 4000)
 
     # ================================================================== 激活
-    def _on_tab_activated(self, item: TabItem) -> None:
+    def _on_group_tab_activated(self, item: TabItem) -> None:
         index = self.tab_strip.index_of(item)
         if index >= 0:
-            self._set_active(index)
+            self._switch_workspace(index)
 
-    def _on_tab_close(self, item: TabItem) -> None:
+    def _on_group_tab_close(self, item: TabItem) -> None:
         index = self.tab_strip.index_of(item)
-        if 0 <= index < len(self.tiles):
-            self.remove_tile(self.tiles[index])
+        if index >= 0:
+            self._remove_workspace(index)
 
     def _on_tile_path_changed(self, tile: FolderTile) -> None:
-        index = self.tiles.index(tile) if tile in self.tiles else -1
-        if 0 <= index < len(self.tab_strip.items):
-            self.tab_strip.update_title(self.tab_strip.items[index])
-        if index == self._active:
-            self.status.showMessage(tile.current_path)
+        workspace = self.current_workspace
+        if workspace and tile in workspace.tiles:
+            self._update_tab_tooltip(workspace)
+            if workspace.tiles.index(tile) == self._active:
+                self.status.showMessage(tile.current_path)
 
     def _on_tile_activated(self, tile: FolderTile) -> None:
-        if tile in self.tiles:
-            self._set_active(self.tiles.index(tile))
+        workspace = self.current_workspace
+        if workspace and tile in workspace.tiles:
+            self._set_active(workspace.tiles.index(tile))
 
     def _set_active(self, index: int, scroll: bool = True) -> None:
-        if not self.tiles:
+        workspace = self.current_workspace
+        if workspace is None or not workspace.tiles:
             self._active = -1
             return
-        index = max(0, min(index, len(self.tiles) - 1))
+        index = max(0, min(index, len(workspace.tiles) - 1))
+        workspace.active = index
         self._active = index
-        for i, tile in enumerate(self.tiles):
+        for i, tile in enumerate(workspace.tiles):
             tile.set_active(i == index)
-        self.tab_strip.set_active(index)
+        self.tab_strip.set_active(self._ws_index)
 
-        tile = self.tiles[index]
+        tile = workspace.tiles[index]
         self.status.showMessage(tile.current_path)
         self._update_counter()
         if self.mode == "single":
@@ -457,16 +649,16 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     def _jump_to(self, index: int) -> None:
-        if 0 <= index < len(self.tiles):
-            self._set_active(index)
+        if 0 <= index < len(self.workspaces):
+            self._switch_workspace(index)
 
     def next_tab(self) -> None:
-        if self.tiles:
-            self._set_active((self._active + 1) % len(self.tiles))
+        if len(self.workspaces) > 1:
+            self._switch_workspace((self._ws_index + 1) % len(self.workspaces))
 
     def prev_tab(self) -> None:
-        if self.tiles:
-            self._set_active((self._active - 1) % len(self.tiles))
+        if len(self.workspaces) > 1:
+            self._switch_workspace((self._ws_index - 1) % len(self.workspaces))
 
     def _active_call(self, method: str) -> None:
         if self._text_edit_has_focus():
@@ -616,8 +808,9 @@ class MainWindow(QMainWindow):
             self.tiles[self._active].refresh()
 
     def refresh_all(self) -> None:
-        for tile in self.tiles:
-            tile.refresh()
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                tile.refresh()
         self.status.showMessage("已刷新全部文件夹", 2500)
 
     # ================================================================== 布局
@@ -647,7 +840,7 @@ class MainWindow(QMainWindow):
                     lambda _checked=False, g=group: self.open_group(g)
                 )
         menu.addSeparator()
-        replace_action = menu.addAction("打开组合前先关闭当前文件夹")
+        replace_action = menu.addAction("打开组合前先关闭当前组")
         replace_action.setCheckable(True)
         replace_action.setChecked(self.group_replace)
         replace_action.triggered.connect(self._toggle_group_replace)
@@ -657,18 +850,17 @@ class MainWindow(QMainWindow):
         menu.addAction("管理组合…", self.manage_groups)
 
     def open_group(self, group: dict) -> None:
-        """点一下组合：把组内文件夹全部铺进窗口。"""
+        """点一下组合：作为一个新组打开，顶栏只占一个标签。"""
         raw = list(group.get("folders", []))
         folders = [p for p in raw if os.path.isdir(p)]
         if not folders:
             self.status.showMessage(f"组合「{group['name']}」里的文件夹都不存在了", 5000)
             return
-        if self.group_replace and self.tiles:
-            self.close_all()
-        first = True
-        for path in folders:
-            self.add_folder(path, activate=first)
-            first = False
+        if self.group_replace and self.current_workspace is not None:
+            self._remove_workspace(self._ws_index)
+        workspace = self.open_paths_as_new_group(group["name"], folders)
+        if workspace is None:
+            return
         missing = len(raw) - len(folders)
         message = f"已打开「{group['name']}」：{len(folders)} 个文件夹"
         if missing:
@@ -718,8 +910,9 @@ class MainWindow(QMainWindow):
             action.setChecked(k == key and d == desc)
         arrow = "↑" if not desc else "↓"
         self.sort_btn.setText(f"排序：{'名称' if key == 'name' else '日期'} {arrow}")
-        for tile in self.tiles:
-            tile.set_sort(key, desc)
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                tile.set_sort(key, desc)
         self._schedule_save()
 
     def _set_cols_lock(self, value: int) -> None:
@@ -784,6 +977,12 @@ class MainWindow(QMainWindow):
 
     def _reflow(self) -> None:
         """核心自适应：按视口宽度算列数，按视口高度算卡片高度。"""
+        active_ids = {id(tile) for tile in self.tiles}
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                if id(tile) not in active_ids:
+                    self.grid.removeWidget(tile)
+                    tile.hide()
         count = len(self.tiles)
         self.stack.setCurrentIndex(0 if count else 1)
         self._update_counter()
@@ -840,48 +1039,72 @@ class MainWindow(QMainWindow):
         self.grid_host.setMinimumHeight(total_h)
 
     def _update_counter(self) -> None:
-        self.counter.setText(f"已打开 {len(self.tiles)} 个文件夹")
+        total = sum(len(workspace.tiles) for workspace in self.workspaces)
+        self.counter.setText(f"{len(self.workspaces)} 组 · {total} 个文件夹")
         # 窗口窄的时候把计数让位给按钮，避免工具栏被挤爆
         self.counter.setVisible(self.width() >= 880)
 
     # ================================================================== 菜单
-    def _show_tab_menu(self, item: TabItem, global_pos: QPoint) -> None:
+    def _show_group_tab_menu(self, item: TabItem, global_pos: QPoint) -> None:
         index = self.tab_strip.index_of(item)
+        if index < 0:
+            return
         menu = QMenu(self)
-        if index >= 0:
-            tile = self.tiles[index]
-            act_activate = QAction("切换到该文件夹", menu)
-            act_activate.triggered.connect(lambda: self._set_active(index))
-            act_explorer = QAction("在资源管理器中打开", menu)
-            act_explorer.triggered.connect(lambda: open_in_explorer(tile.current_path))
-            act_copy = QAction("复制路径", menu)
-            act_copy.triggered.connect(
-                lambda: QApplication.clipboard().setText(tile.current_path)
-            )
-            act_close = QAction("关闭", menu)
-            act_close.triggered.connect(lambda: self.remove_tile(tile))
-            act_others = QAction("关闭其他", menu)
-            act_others.triggered.connect(
-                lambda: (self._set_active(index), self.close_others())
-            )
-            menu.addAction(act_activate)
-            menu.addAction(act_explorer)
-            menu.addAction(act_copy)
-            menu.addSeparator()
-            menu.addAction(act_close)
-            menu.addAction(act_others)
-            menu.addSeparator()
-
-        act_add = QAction("添加文件夹…", menu)
-        act_add.triggered.connect(self.add_folder_dialog)
-        act_paste = QAction("从剪贴板批量添加路径", menu)
-        act_paste.triggered.connect(self.add_from_clipboard)
+        act_activate = QAction("切换到该组", menu)
+        act_activate.triggered.connect(lambda: self._switch_workspace(index))
+        act_rename = QAction("重命名组…", menu)
+        act_rename.triggered.connect(lambda: self._rename_workspace(index))
+        act_add = QAction("添加文件夹到该组…", menu)
+        act_add.triggered.connect(
+            lambda: (self._switch_workspace(index), self.add_folder_dialog())
+        )
+        act_save = QAction("存为常用组合…", menu)
+        act_save.triggered.connect(lambda: self._save_workspace_as_group(index))
+        act_close = QAction("关闭该组", menu)
+        act_close.triggered.connect(lambda: self._remove_workspace(index))
+        act_others = QAction("关闭其他组", menu)
+        act_others.triggered.connect(
+            lambda: (self._switch_workspace(index), self.close_others())
+        )
         act_all = QAction("全部关闭", menu)
         act_all.triggered.connect(self.close_all)
+
+        menu.addAction(act_activate)
+        menu.addAction(act_rename)
         menu.addAction(act_add)
-        menu.addAction(act_paste)
+        menu.addSeparator()
+        menu.addAction(act_save)
+        menu.addSeparator()
+        menu.addAction(act_close)
+        menu.addAction(act_others)
         menu.addAction(act_all)
         menu.exec(global_pos)
+
+    def _rename_workspace(self, index: int) -> None:
+        if not (0 <= index < len(self.workspaces)):
+            return
+        workspace = self.workspaces[index]
+        name, ok = QInputDialog.getText(self, "重命名组", "组名：", text=workspace.name)
+        if ok and name.strip():
+            workspace.name = name.strip()
+            if 0 <= index < len(self.tab_strip.items):
+                self.tab_strip.update_title(self.tab_strip.items[index])
+            self._schedule_save()
+
+    def _save_workspace_as_group(self, index: int) -> None:
+        if not (0 <= index < len(self.workspaces)):
+            return
+        workspace = self.workspaces[index]
+        paths = [tile.current_path for tile in workspace.tiles]
+        if not paths:
+            self.status.showMessage("该组没有可保存的文件夹", 3000)
+            return
+        dialog = GroupEditorDialog(self, "把该组存为常用组合", workspace.name, paths)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.groups.append(dialog.result_group())
+        self._schedule_save()
+        self.status.showMessage(f"已固定「{self.groups[-1]['name']}」", 4000)
 
     # ================================================================== 拖拽
     def dragEnterEvent(self, event) -> None:  # noqa: N802
@@ -926,24 +1149,49 @@ class MainWindow(QMainWindow):
 
     def _persist(self) -> None:
         geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
-        tabs = [
-            {
-                "root": tile.root_path,
-                "path": tile.current_path,
-                "view_mode": tile.view_mode,
-            }
-            for tile in self.tiles
-        ]
-        seen = {os.path.normcase(tab["path"]) for tab in tabs}
-        for entry in self._unavailable_tabs:
-            key = self._tab_key(entry)
-            if key and key not in seen:
-                tabs.append(entry)
-                seen.add(key)
+        workspaces: list[dict] = []
+        all_tabs: list[dict] = []
+        all_folders: list[str] = []
+        for workspace in self.workspaces:
+            tabs = [
+                {
+                    "root": tile.root_path,
+                    "path": tile.current_path,
+                    "view_mode": tile.view_mode,
+                }
+                for tile in workspace.tiles
+            ]
+            seen = {os.path.normcase(tab["path"]) for tab in tabs}
+            for entry in workspace.unavailable:
+                key = self._tab_key(entry)
+                if key and key not in seen:
+                    tabs.append(entry)
+                    seen.add(key)
+            if not tabs:
+                continue
+            workspaces.append(
+                {
+                    "name": workspace.name,
+                    "active": (
+                        max(0, min(workspace.active, len(workspace.tiles) - 1))
+                        if workspace.tiles
+                        else 0
+                    ),
+                    "tabs": tabs,
+                }
+            )
+            all_tabs.extend(tabs)
+            all_folders.extend(tile.root_path for tile in workspace.tiles)
+
+        active_workspace = (
+            self._ws_index if 0 <= self._ws_index < len(workspaces) else 0
+        )
         save_state(
             {
-                "folders": [tile.root_path for tile in self.tiles],
-                "tabs": tabs,
+                "folders": all_folders,
+                "tabs": all_tabs,
+                "workspaces": workspaces,
+                "active_workspace": active_workspace,
                 "sort_key": self.sort_key,
                 "sort_desc": self.sort_desc,
                 "view_mode": self.default_view_mode,
@@ -958,6 +1206,36 @@ class MainWindow(QMainWindow):
             }
         )
 
+    def _restore_tile(self, workspace: Workspace, entry: dict) -> FolderTile | None:
+        root = entry.get("root")
+        path = entry.get("path") or root
+        target = path if isinstance(path, str) and os.path.isdir(path) else None
+        if target is None and isinstance(root, str) and os.path.isdir(root):
+            target = root
+        if target is None:
+            return None
+        norm = normalize_dir(target)
+        if any(
+            os.path.normcase(tile.root_path) == os.path.normcase(norm)
+            for tile in workspace.tiles
+        ):
+            return None
+        tile = FolderTile(
+            norm,
+            self.model,
+            self.grid_host,
+            sort_key=self.sort_key,
+            sort_desc=self.sort_desc,
+            view_mode=self.default_view_mode,
+        )
+        self._connect_tile(tile)
+        workspace.tiles.append(tile)
+        view_mode = entry.get("view_mode")
+        if view_mode in ("list", "details"):
+            tile.set_view_mode(view_mode)
+        self.model.setRootPath(norm)
+        return tile
+
     def _restore_session(self) -> None:
         geometry = self._state.get("geometry") or ""
         if geometry:
@@ -971,45 +1249,98 @@ class MainWindow(QMainWindow):
                 height = min(820, int(rect.height() * 0.78))
             self.resize(width, height)
 
-        entries = self._state.get("tabs")
-        if not isinstance(entries, list) or not entries:
-            entries = [
-                {"root": p, "path": p} for p in self._state.get("folders", [])
-            ]
-        for entry in entries:
-            if not isinstance(entry, dict):
+        raw_workspaces = self._state.get("workspaces")
+        if not isinstance(raw_workspaces, list) or not raw_workspaces:
+            entries = self._state.get("tabs")
+            if not isinstance(entries, list) or not entries:
+                entries = [
+                    {"root": p, "path": p} for p in self._state.get("folders", [])
+                ]
+            raw_workspaces = (
+                [
+                    {
+                        "name": "组 1",
+                        "active": self._state.get("active", 0),
+                        "tabs": entries,
+                    }
+                ]
+                if entries
+                else []
+            )
+
+        unavailable_count = 0
+        for ws_entry in raw_workspaces:
+            if not isinstance(ws_entry, dict):
                 continue
-            root = entry.get("root")
-            path = entry.get("path") or root
-            target = path if isinstance(path, str) and os.path.isdir(path) else None
-            if target is None and isinstance(root, str) and os.path.isdir(root):
-                target = root
-            if target:
-                if self.add_folder(target, activate=False):
-                    view_mode = entry.get("view_mode")
-                    if view_mode in ("list", "details"):
-                        self.tiles[-1].set_view_mode(view_mode)
-            else:
+            name = str(ws_entry.get("name") or "").strip() or self._next_group_name()
+            workspace = Workspace(name)
+            self.workspaces.append(workspace)
+            tabs = ws_entry.get("tabs")
+            if not isinstance(tabs, list):
+                tabs = []
+            if not tabs:
+                continue
+            for entry in tabs:
+                if not isinstance(entry, dict):
+                    continue
+                tile = self._restore_tile(workspace, entry)
+                if tile is not None:
+                    continue
                 key = self._tab_key(entry)
-                if key and all(self._tab_key(item) != key for item in self._unavailable_tabs):
-                    self._unavailable_tabs.append(
+                if key and all(
+                    self._tab_key(item) != key for item in workspace.unavailable
+                ):
+                    workspace.unavailable.append(
                         {
-                            "root": root if isinstance(root, str) else "",
-                            "path": path if isinstance(path, str) else "",
+                            "root": (
+                                entry.get("root")
+                                if isinstance(entry.get("root"), str)
+                                else ""
+                            ),
+                            "path": (
+                                entry.get("path")
+                                if isinstance(entry.get("path"), str)
+                                else ""
+                            ),
                             "view_mode": entry.get("view_mode", "list"),
                         }
                     )
+                    unavailable_count += 1
+            try:
+                active = int(ws_entry.get("active", 0) or 0)
+            except (TypeError, ValueError):
+                active = 0
+            workspace.active = (
+                max(0, min(active, len(workspace.tiles) - 1))
+                if workspace.tiles
+                else 0
+            )
+            self.tab_strip.add_tab(workspace)
+            self._update_tab_tooltip(workspace)
+
+        if self.workspaces:
+            try:
+                active_ws = int(self._state.get("active_workspace", 0) or 0)
+            except (TypeError, ValueError):
+                active_ws = 0
+            self._ws_index = max(0, min(active_ws, len(self.workspaces) - 1))
+            workspace = self.workspaces[self._ws_index]
+            self._active = workspace.active if workspace.tiles else -1
+            self.tab_strip.set_active(self._ws_index)
+            if workspace.tiles:
+                for i, tile in enumerate(workspace.tiles):
+                    tile.set_active(i == self._active)
+        else:
+            self._ws_index = -1
+            self._active = -1
 
         self.cols_btn.setText(f"列数：{self.cols_lock}" if self.cols_lock else "列数：自动")
         arrow = "↑" if not self.sort_desc else "↓"
         self.sort_btn.setText(f"排序：{'名称' if self.sort_key == 'name' else '日期'} {arrow}")
-        if self.tiles:
-            active = int(self._state.get("active", 0) or 0)
-            self._set_active(min(active, len(self.tiles) - 1), scroll=False)
         self._schedule_reflow()
-        if self._unavailable_tabs:
+        if unavailable_count:
             self.status.showMessage(
-                f"{len(self._unavailable_tabs)} 个上次打开的文件夹当前不可用，已保留记录",
+                f"{unavailable_count} 个上次打开的文件夹当前不可用，已保留记录",
                 6000,
             )
         if self._state.get("maximized"):

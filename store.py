@@ -18,7 +18,9 @@ DEFAULT_STATE = {
     "layout_cols": 0,        # 0 = 按窗口宽度自动；1-4 = 锁定列数
     "groups": [],            # 常用组合：[{"name": ..., "folders": [...]}]
     "group_replace": False,  # 打开组合前是否先关闭当前文件夹
-    "tabs": [],              # 上次每张卡片的位置：[{"root": ..., "path": ...}]
+    "tabs": [],              # 扁平记录（兼容旧版）
+    "workspaces": [],        # 按组记录：[{"name": ..., "active": ..., "tabs": [...]}]
+    "active_workspace": 0,
     "sort_key": "name",      # name | date
     "sort_desc": False,
     "view_mode": "list",     # list | details（新标签默认视图）
@@ -49,7 +51,7 @@ def load_state() -> dict:
     except Exception:
         # 状态文件损坏时静默回退到默认值，不影响启动
         pass
-    for key in ("folders", "groups", "tabs"):
+    for key in ("folders", "groups", "tabs", "workspaces"):
         if not isinstance(state.get(key), list):
             state[key] = []
     state["folders"] = [p for p in state["folders"] if isinstance(p, str)]
@@ -57,12 +59,18 @@ def load_state() -> dict:
     if state.get("mode") not in ("tile", "single"):
         state["mode"] = "tile"
 
-    for key, fallback in (("active", 0), ("layout_cols", 0), ("min_tile_width", 340)):
+    for key, fallback in (
+        ("active", 0),
+        ("active_workspace", 0),
+        ("layout_cols", 0),
+        ("min_tile_width", 340),
+    ):
         try:
             state[key] = int(state.get(key) if state.get(key) is not None else fallback)
         except (TypeError, ValueError):
             state[key] = fallback
     state["active"] = max(0, state["active"])
+    state["active_workspace"] = max(0, state["active_workspace"])
     state["layout_cols"] = max(0, min(4, state["layout_cols"]))
     state["min_tile_width"] = max(220, min(900, state["min_tile_width"]))
 

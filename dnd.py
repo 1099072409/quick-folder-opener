@@ -128,13 +128,13 @@ class PaneDropFilter(QObject):
         return False
 
     def _open_as_tabs(self, paths: list[str]) -> None:
-        added = 0
-        first = True
-        for path in paths:
-            if self.window.add_folder(path, activate=first):
-                added += 1
-            first = False
-        self.window.status.showMessage(f"已打开 {len(paths)} 个文件夹", 3000)
+        opener = getattr(self.window, "open_folders_as_new_group", None)
+        if opener is not None:
+            opener(paths)
+        else:
+            for path in paths:
+                self.window.add_folder(path, activate=False)
+        self.window.status.showMessage(f"已新建组并打开 {len(paths)} 个文件夹", 3000)
 
     # ------------------------------------------------------------------ 传输
     def _start_transfer(self, paths: list[str], target: str, action: Qt.DropAction) -> bool:
