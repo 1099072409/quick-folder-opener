@@ -39,6 +39,11 @@ from tile import FolderTile, normalize_dir
 from theme import QSS
 
 
+MAX_COLS = 5    # 平铺列数上限
+MAX_ROWS = 3    # 一屏行数上限（超出纵向滚动）
+NARROW_W = 240  # 为守住 3 行而自动加列时，卡片允许压到的最窄宽度
+
+
 class Workspace:
     """一个组：若干平铺的文件夹卡片 + 组内当前激活索引。"""
 
@@ -177,7 +182,14 @@ class MainWindow(QMainWindow):
         self.cols_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.cols_menu = QMenu(self.cols_btn)
         self._cols_actions = {}
-        for label, value in (("自动（按窗口宽度）", 0), ("1 列", 1), ("2 列", 2), ("3 列", 3), ("4 列", 4)):
+        for label, value in (
+            ("自动（按窗口宽度）", 0),
+            ("1 列", 1),
+            ("2 列", 2),
+            ("3 列", 3),
+            ("4 列", 4),
+            ("5 列", 5),
+        ):
             action = QAction(label, self.cols_menu)
             action.setCheckable(True)
             action.setChecked(value == self.cols_lock)
@@ -1139,13 +1151,19 @@ class MainWindow(QMainWindow):
             height = avail_h
         else:
             auto_cols = max(1, min(count, (avail_w + gap) // (self.min_tile_width + gap)))
-            cols = min(count, self.cols_lock) if self.cols_lock else auto_cols
-            rows = (count + cols - 1) // cols
-            min_h = 250
-            if rows * min_h + gap * (rows - 1) <= avail_h:
-                height = (avail_h - gap * (rows - 1)) // rows
+            if self.cols_lock:
+                cols = min(count, self.cols_lock)
             else:
-                height = min_h
+                # 想守住「最多 3 行」：卡片多时自动加列，但列宽不低于 NARROW_W
+                narrow_max = max(1, (avail_w + gap) // (NARROW_W + gap))
+                want = -(-count // MAX_ROWS)
+                cols = max(auto_cols, min(want, narrow_max))
+            # 上限：最多 5 列（行数上限 3，见下方行高计算）
+            cols = max(1, min(cols, MAX_COLS, count))
+            rows = (count + cols - 1) // cols
+            # 一屏最多 3 行：行数超过 3 时按 3 行分高度，多出来的卡片纵向滚动
+            fit_rows = min(rows, MAX_ROWS)
+            height = max(160, (avail_h - gap * (fit_rows - 1)) // fit_rows)
 
         key = (count, cols, rows, height, self.mode, self._active, avail_w)
         if key == self._last_layout_key:
