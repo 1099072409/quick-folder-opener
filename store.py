@@ -15,7 +15,7 @@ DEFAULT_STATE = {
     "folders": [],
     "active": 0,
     "mode": "tile",          # tile = 平铺网格, single = 单页
-    "layout_cols": 0,        # 0 = 按窗口宽度自动；1-3 = 锁定列数
+    "layout_cols": 0,        # 0 = 按窗口宽度自动；1-5 = 锁定列数
     "groups": [],            # 常用组合：[{"name": ..., "folders": [...]}]
     "tabs": [],              # 扁平记录（兼容旧版）
     "workspaces": [],        # 按组记录：[{"name": ..., "active": ..., "tabs": [...]}]
@@ -70,7 +70,7 @@ def load_state() -> dict:
             state[key] = fallback
     state["active"] = max(0, state["active"])
     state["active_workspace"] = max(0, state["active_workspace"])
-    state["layout_cols"] = max(0, min(3, state["layout_cols"]))
+    state["layout_cols"] = max(0, min(5, state["layout_cols"]))
     state["min_tile_width"] = max(220, min(900, state["min_tile_width"]))
 
     if state.get("sort_key") not in ("name", "date"):

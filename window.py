@@ -42,9 +42,8 @@ from tile import FolderTile, normalize_dir
 from theme import QSS
 
 
-MAX_COLS = 3     # 平铺列数上限
-MAX_ROWS = 3     # 一屏行数上限（2 列时用得到）
-MAX_VISIBLE = 6  # 一屏最多同时显示的卡片数，多出来的纵向滚动
+ROW_RATIO = 0.75  # 2 行起每张卡片的高度 = 视口高度 × 这个比例，其余靠滚动
+# 列数按窗口宽度自然算，行数不限（超出滚动），所以这里没有「最多几张」的硬上限
 
 
 class Workspace:
@@ -242,6 +241,8 @@ class MainWindow(QMainWindow):
             ("1 列", 1),
             ("2 列", 2),
             ("3 列", 3),
+            ("4 列", 4),
+            ("5 列", 5),
         ):
             action = QAction(label, self.cols_menu)
             action.setCheckable(True)
@@ -1209,11 +1210,13 @@ class MainWindow(QMainWindow):
         else:
             auto_cols = max(1, min(count, (avail_w + gap) // (self.min_tile_width + gap)))
             cols = min(count, self.cols_lock) if self.cols_lock else auto_cols
-            cols = max(1, min(cols, MAX_COLS, count))
+            cols = max(1, min(cols, count))
             rows = (count + cols - 1) // cols
-            # 一屏最多 6 张：3 列时 2 行、2 列时 3 行、1 列时 3 行；再多就纵向滚动
-            fit_rows = min(rows, max(1, MAX_VISIBLE // cols), MAX_ROWS)
-            height = max(160, (avail_h - gap * (fit_rows - 1)) // fit_rows)
+            if rows <= 1:
+                height = avail_h  # 一行铺满
+            else:
+                # 2 行起不再对半分：卡片固定 0.75 屏高，第二行露出一部分，靠滚动看全
+                height = max(160, int(avail_h * ROW_RATIO))
 
         key = (count, cols, rows, height, self.mode, self._active, avail_w)
         if key == self._last_layout_key:
