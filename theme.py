@@ -111,6 +111,23 @@ QLineEdit#TileFilter {
 QLineEdit#TileFilter:hover { border-color: #3d3d3d; }
 QLineEdit#TileFilter:focus { border-color: __ACCENT__; background: #1f1f1f; }
 
+/* ---------- 备份对话框 ---------- */
+QGroupBox {
+    border: 1px solid #333333;
+    border-radius: 8px;
+    margin-top: 14px;
+    padding: 12px 10px 8px 10px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    padding: 0 4px;
+    color: #e8e8e8;
+    font-weight: 600;
+}
+QLabel#BackupNote, QLabel#BackupHint { color: #909090; font-size: 8pt; }
+
 /* ---------- 快捷键浮层 ---------- */
 QFrame#ShortcutPanel {
     background: #1f1f1f;

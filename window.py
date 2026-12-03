@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QByteArray, QDir, QEvent, QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -27,12 +27,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import backup
 import clipboard_win
 import fileops
+from backup_dialog import BackupDialog
 from folder_picker import pick_folders
 from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
+import store
 from store import save_state
 from tabs import TabItem, TabStrip
 from tile import FolderTile, normalize_dir
@@ -55,7 +58,7 @@ class Workspace:
 
 
 class _MouseNavFilter(QObject):
-    """鼠标侧键：4 键（BackButton）后退，5 键（ForwardButton）前进。"""
+    """应用级鼠标事件：左键点卡片任意位置激活它；侧键 4/5 后退/前进。"""
 
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
@@ -66,6 +69,14 @@ class _MouseNavFilter(QObject):
         if etype not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
             return False
         button = event.button()
+
+        # 左键按下：落在哪张卡片上就把蓝框切过去（含空白处、标题栏、地址栏）
+        if etype == QEvent.Type.MouseButtonPress and button == Qt.MouseButton.LeftButton:
+            tile = self.window._tile_at(event.globalPosition().toPoint(), fallback=False)
+            if tile is not None and tile is not self.window._active_tile():
+                tile.activated.emit(tile)
+            return False
+
         if button not in (Qt.MouseButton.BackButton, Qt.MouseButton.ForwardButton):
             return False
         if etype == QEvent.Type.MouseButtonRelease:
@@ -74,7 +85,7 @@ class _MouseNavFilter(QObject):
             return False  # 有模态对话框时别在背后偷偷导航
         if QApplication.activePopupWidget() is not None:
             return False  # 菜单/下拉打开时不导航
-        tile = self.window._tile_under_cursor()
+        tile = self.window._tile_at(event.globalPosition().toPoint())
         if tile is None:
             return False
         if tile is not self.window._active_tile():
@@ -203,6 +214,8 @@ class MainWindow(QMainWindow):
         self.groups_menu.aboutToShow.connect(self._rebuild_groups_menu)
         self.groups_btn.setMenu(self.groups_menu)
 
+        btn_backup = self._tool_button("⇅ 备份", "本地快照 + WebDAV 在线备份 / 恢复")
+        btn_backup.clicked.connect(self.open_backup_dialog)
         btn_refresh = self._tool_button("刷新", "刷新所有卡片的文件列表")
         btn_refresh.clicked.connect(self.refresh_all)
         btn_close_all = self._tool_button("✕ 全部关闭", "关闭所有已打开的文件夹")
@@ -269,6 +282,7 @@ class MainWindow(QMainWindow):
 
         tool_row.addWidget(btn_add)
         tool_row.addWidget(self.groups_btn)
+        tool_row.addWidget(btn_backup)
         tool_row.addWidget(btn_refresh)
         tool_row.addWidget(btn_close_all)
         tool_row.addSpacing(10)
@@ -811,14 +825,14 @@ class MainWindow(QMainWindow):
         if len(self.workspaces) > 1:
             self._switch_workspace((self._ws_index - 1) % len(self.workspaces))
 
-    def _tile_under_cursor(self) -> FolderTile | None:
-        """光标下的卡片；不在任何卡片上时退回当前激活卡片。"""
-        widget = QApplication.widgetAt(QCursor.pos())
+    def _tile_at(self, global_pos, fallback: bool = True) -> FolderTile | None:
+        """屏幕坐标下的卡片；fallback=True 时找不到就退回当前激活卡片。"""
+        widget = QApplication.widgetAt(global_pos)
         while widget is not None:
             if isinstance(widget, FolderTile):
                 return widget
             widget = widget.parentWidget()
-        return self._active_tile()
+        return self._active_tile() if fallback else None
 
     def _active_call(self, method: str) -> None:
         if self._text_edit_has_focus():
@@ -1242,6 +1256,16 @@ class MainWindow(QMainWindow):
         self.counter.setVisible(self.width() >= 880)
 
     # ================================================================== 菜单
+    def open_backup_dialog(self) -> None:
+        dialog = BackupDialog(self)
+        dialog.exec()
+        if dialog.restored:
+            QMessageBox.information(
+                self,
+                "备份与恢复",
+                "配置已恢复，重启程序（关闭后重新双击启动脚本）后生效。",
+            )
+
     def _show_group_tab_menu(self, item: TabItem, global_pos: QPoint) -> None:
         index = self.tab_strip.index_of(item)
         if index < 0:
@@ -1539,8 +1563,38 @@ class MainWindow(QMainWindow):
         if self._state.get("maximized"):
             self.showMaximized()
 
+    def _auto_backup(self) -> None:
+        """退出时按设置做本地快照，必要时上传云端；任何失败都静默，不挡关窗。"""
+        try:
+            settings = backup.load_settings()
+        except Exception:  # noqa: BLE001
+            return
+        if settings.get("auto_local"):
+            try:
+                backup.local_backup("exit")
+                backup.prune(int(settings.get("keep") or backup.DEFAULT_KEEP))
+            except Exception:  # noqa: BLE001
+                pass
+        if not settings.get("auto_upload"):
+            return
+        webdav = settings.get("webdav") or {}
+        if not webdav.get("url"):
+            return
+        try:
+            client = backup.WebDav(
+                webdav.get("url", ""),
+                webdav.get("user", ""),
+                webdav.get("password", ""),
+                webdav.get("dir", ""),
+                timeout=10,
+            )
+            client.upload(store.STATE_FILE)
+        except Exception:  # noqa: BLE001
+            pass
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._persist()
+        self._auto_backup()
         app = QApplication.instance()
         if app is not None and getattr(self, "_mouse_nav", None) is not None:
             app.removeEventFilter(self._mouse_nav)
