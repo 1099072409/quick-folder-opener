@@ -17,7 +17,6 @@ DEFAULT_STATE = {
     "mode": "tile",          # tile = 平铺网格, single = 单页
     "layout_cols": 0,        # 0 = 按窗口宽度自动；1-3 = 锁定列数
     "groups": [],            # 常用组合：[{"name": ..., "folders": [...]}]
-    "group_replace": False,  # 打开组合前是否先关闭当前文件夹
     "tabs": [],              # 扁平记录（兼容旧版）
     "workspaces": [],        # 按组记录：[{"name": ..., "active": ..., "tabs": [...]}]
     "active_workspace": 0,
@@ -79,7 +78,6 @@ def load_state() -> dict:
     state["sort_desc"] = _as_bool(state.get("sort_desc"))
     if state.get("view_mode") not in ("list", "details"):
         state["view_mode"] = "list"
-    state["group_replace"] = _as_bool(state.get("group_replace"))
     state["maximized"] = _as_bool(state.get("maximized"))
     if not isinstance(state.get("geometry"), str):
         state["geometry"] = ""

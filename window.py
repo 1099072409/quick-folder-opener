@@ -101,7 +101,6 @@ class MainWindow(QMainWindow):
         self.mode = state.get("mode", "tile")
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
-        self.group_replace = bool(state.get("group_replace", False))
         self.sort_key = state.get("sort_key", "name")
         self.sort_desc = bool(state.get("sort_desc", False))
         self.default_view_mode = state.get("view_mode", "list")
@@ -1029,24 +1028,17 @@ class MainWindow(QMainWindow):
                     lambda _checked=False, g=group: self.open_group(g)
                 )
         menu.addSeparator()
-        replace_action = menu.addAction("打开组合前先关闭当前组")
-        replace_action.setCheckable(True)
-        replace_action.setChecked(self.group_replace)
-        replace_action.triggered.connect(self._toggle_group_replace)
-        menu.addSeparator()
         menu.addAction("把当前打开的文件夹存为组合…", self.save_current_as_group)
         menu.addAction("新建组合…", self.new_group)
         menu.addAction("管理组合…", self.manage_groups)
 
     def open_group(self, group: dict) -> None:
-        """点一下组合：作为一个新组打开，顶栏只占一个标签。"""
+        """点一下组合：**总是新开一个组**，不动当前组（顶栏多一个标签）。"""
         raw = list(group.get("folders", []))
         folders = [p for p in raw if os.path.isdir(p)]
         if not folders:
             self.status.showMessage(f"组合「{group['name']}」里的文件夹都不存在了", 5000)
             return
-        if self.group_replace and self.current_workspace is not None:
-            self._remove_workspace(self._ws_index)
         workspace = self.open_paths_as_new_group(group["name"], folders)
         if workspace is None:
             return
@@ -1055,10 +1047,6 @@ class MainWindow(QMainWindow):
         if missing:
             message += f"（{missing} 个已不存在，已跳过）"
         self.status.showMessage(message, 4000)
-
-    def _toggle_group_replace(self, checked: bool) -> None:
-        self.group_replace = bool(checked)
-        self._schedule_save()
 
     def save_current_as_group(self) -> None:
         if not self.tiles:
@@ -1409,7 +1397,6 @@ class MainWindow(QMainWindow):
                 "min_tile_width": self.min_tile_width,
                 "layout_cols": self.cols_lock,
                 "groups": self.groups,
-                "group_replace": self.group_replace,
                 "geometry": geometry,
                 "maximized": self.isMaximized(),
             }
