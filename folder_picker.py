@@ -1,8 +1,8 @@
 """多选文件夹对话框。
 
-Qt 自带的目录选择器（`QFileDialog` + `Directory`）强制单选，Windows 原生
-对话框也不给多选，所以这里自己做一个：左边目录树（Ctrl/Shift 多选），
-右边是「已选」列表，可以把不同目录下的文件夹攒到一起再确定。
+优先用 Windows 原生 `IFileOpenDialog`（资源管理器那个「选择文件夹」，
+支持 Ctrl/Shift 多选、地址栏、快速访问、搜索）；COM 不可用时回退到
+下面自绘的目录树对话框。
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QDir, QModelIndex, Qt
+from native_folder_picker import pick_folders_native
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -228,7 +229,21 @@ def pick_folders(
     start_dir: str | None = None,
     title: str = "选择文件夹（可多选）",
 ) -> list[str]:
-    """弹窗选文件夹；取消返回空列表。"""
+    """弹窗选文件夹；取消返回空列表。
+
+    先走 Windows 原生对话框（体验与资源管理器一致），COM 不可用时
+    回退到自绘的 `FolderPickerDialog`。
+    """
+    hwnd = 0
+    if parent is not None:
+        try:
+            hwnd = int(parent.winId())
+        except Exception:  # noqa: BLE001
+            hwnd = 0
+    native = pick_folders_native(hwnd, start_dir, title)
+    if native is not None:
+        return native
+
     dialog = FolderPickerDialog(parent, start_dir=start_dir, title=title)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return []
