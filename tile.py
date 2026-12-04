@@ -505,7 +505,12 @@ class FolderTile(QFrame):
         self._show_menu(self.mapToGlobal(pos), [])
 
     def _open_with(self, path: str) -> None:
-        if not shellops.open_with_dialog(path):
+        owner = 0
+        try:
+            owner = int(self.window().winId())
+        except Exception:  # noqa: BLE001
+            owner = 0
+        if not shellops.open_with_dialog(path, owner):
             self.notice.emit("打不开「打开方式」对话框，可以改用「在资源管理器中显示」")
 
     def _extract(self, archive: str, dest: str) -> None:

@@ -38,7 +38,7 @@ def archive_stem(path: str) -> str:
     return os.path.splitext(name)[0]
 
 
-BUILD = "openwith-5"  # 日志里会打出来，用来确认跑的是哪一版
+BUILD = "openwith-6"  # 日志里会打出来，用来确认跑的是哪一版
 
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
@@ -133,38 +133,27 @@ def _window_title(hwnd: int) -> str:
     return buffer.value
 
 
-OPEN_WITH_TITLES = (
-    "打开方式",
-    "选择一个应用",
-    "选择应用",
-    "你要如何打开",
-    "how do you want to open",
-    "choose an app",
-    "open with",
-)
-
-OPEN_WITH_EXES = ("openwith.exe", "rundll32.exe", "dllhost.exe")
+OPEN_WITH_CLASSES = ("Open With",)
+OPEN_WITH_EXES = ("openwith.exe",)
 
 
 def _looks_like_open_with(hwnd: int) -> bool:
-    """新冒出来的窗口是不是「打开方式」对话框。
+    """只认真正的「打开方式」窗口。
 
-    Win7/老版本是 #32770 经典对话框；Win10 1809+ 换成 OpenWith.exe 宿主，
-    标题是「选择一个应用以打开 .md 文件」，类名也不一定是 #32770。
-    另有一个 16x16 的 RunDLL 隐藏桩窗口，靠尺寸门槛排掉。
+    Win10/11 实测：class = "Open With"、标题为空、进程 OpenWith.exe、448x624 左右。
+    `#32770` 太通用（Windhawk、通知中心之类的对话框也是它），所以只有宿主进程是
+    OpenWith / rundll32 / dllhost 时才算，免得去搬别的程序的窗口。
     """
-    left, top, width, height = _window_rect(hwnd)
+    _left, _top, width, height = _window_rect(hwnd)
     if width < 200 or height < 120:
         return False
     class_name = _class_name(hwnd)
-    # Win10/11 的真实窗口：class = "Open With"、标题为空、进程 OpenWith.exe
-    if class_name in ("#32770", "Open With"):
+    exe = _window_exe(hwnd)
+    if class_name in OPEN_WITH_CLASSES:
         return True
-    title = _window_title(hwnd).strip()
-    lowered = title.lower()
-    if any(key in lowered or key in title for key in OPEN_WITH_TITLES):
+    if exe in OPEN_WITH_EXES:
         return True
-    if _window_exe(hwnd) in OPEN_WITH_EXES:
+    if class_name == "#32770" and exe in ("rundll32.exe", "dllhost.exe"):
         return True
     return False
 
@@ -205,7 +194,7 @@ def _work_area(point_px: tuple[int, int]) -> tuple[int, int, int, int]:
 
 def _target_pos(hwnd: int, anchor_px: tuple[int, int]) -> tuple[int, int] | None:
     """对话框应该出现的位置：anchor 所在显示器的中间偏上（物理像素）。"""
-    left, top, width, height = _window_rect(hwnd)
+    _left, _top, width, height = _window_rect(hwnd)
     if width <= 0 or height <= 0:
         return None
     area_left, area_top, area_w, area_h = _work_area(anchor_px)
@@ -236,13 +225,24 @@ def _log(message: str) -> None:
 
 
 class _DialogMover(QObject):
-    """盯着新冒出来的窗口，把「打开方式」对话框按在鼠标所在屏幕上。"""
+    """盯着新冒出来的「打开方式」窗口，把它按在鼠标所在屏幕上。
 
-    def __init__(self, known: set[int], anchor_px: tuple[int, int], pid: int = 0) -> None:
+    找不到时（rundll32 偶尔不弹窗）会在约 2.4 秒后走一次 SHOpenWithDialog 兜底。
+    """
+
+    def __init__(
+        self,
+        known: set[int],
+        anchor_px: tuple[int, int],
+        pid: int = 0,
+        fallback=None,
+    ) -> None:
         super().__init__()
         self.known = known
         self.anchor_px = anchor_px
         self.pid = pid
+        self.fallback = fallback
+        self.fallback_done = False
         self.tries = 0
         self.moves = 0
         self.found = 0
@@ -262,9 +262,15 @@ class _DialogMover(QObject):
         self.tries += 1
         new_windows = _top_windows() - self.known
 
-        if new_windows != self.last_new:
-            self.last_new = new_windows
-            for hwnd in new_windows:
+        # 日志只记「像对话框」的新窗口，避免 IME 之类的小窗口刷屏
+        interesting = {
+            hwnd
+            for hwnd in new_windows
+            if _window_rect(hwnd)[2] >= 150 and _window_rect(hwnd)[3] >= 100
+        }
+        if interesting != self.last_new:
+            self.last_new = interesting
+            for hwnd in interesting:
                 left, top, width, height = _window_rect(hwnd)
                 _log(
                     "[new] hwnd=%s pid=%s exe=%s class=%s visible=%s rect=(%d,%d,%dx%d) title=%r"
@@ -282,36 +288,9 @@ class _DialogMover(QObject):
                     )
                 )
 
-        candidates = [hwnd for hwnd in new_windows if _looks_like_open_with(hwnd)]
-        foreground = _user32().GetForegroundWindow()
-        if (
-            foreground
-            and foreground not in self.known
-            and foreground not in candidates
-            and _window_exe(foreground) not in ("pythonw.exe", "python.exe")
-        ):
-            # 点完「打开方式」后，对话框一般就是前台窗口；不管类名/可见性都当候选
-            left, top, width, height = _window_rect(foreground)
-            if width >= 120 and height >= 80:
-                candidates.append(foreground)
-                if self.moves == 0:
-                    _log(
-                        "[fg] hwnd=%s pid=%s exe=%s class=%s visible=%s rect=(%d,%d,%dx%d) title=%r"
-                        % (
-                            foreground,
-                            _window_pid(foreground),
-                            _window_exe(foreground),
-                            _class_name(foreground),
-                            bool(_user32().IsWindowVisible(foreground)),
-                            left,
-                            top,
-                            width,
-                            height,
-                            _window_title(foreground),
-                        )
-                    )
-
-        for hwnd in candidates:
+        for hwnd in new_windows:
+            if not _looks_like_open_with(hwnd):
+                continue
             self.found += 1
             target = _target_pos(hwnd, self.anchor_px)
             if target is None:
@@ -323,7 +302,7 @@ class _DialogMover(QObject):
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 )
                 self.moves += 1
-                if self.moves <= 8:
+                if self.moves <= 6:
                     _log(
                         "[move] hwnd=%s pid=%s from=%s to=%s class=%s title=%r"
                         % (
@@ -336,28 +315,46 @@ class _DialogMover(QObject):
                         )
                     )
 
-        if self.tries > 125:  # 盯 15 秒：UWP 宿主启动慢的时候也够
+        # rundll32 偶尔不弹窗：2.4 秒还没见到对话框就换官方 API 再试一次
+        if (
+            self.found == 0
+            and not self.fallback_done
+            and self.tries >= 20
+            and self.fallback is not None
+        ):
+            self.fallback_done = True
+            _log("[fallback] 2.4s 没有对话框，改用 SHOpenWithDialog")
+            try:
+                self.fallback()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if self.tries > 125:
             self.timer.stop()
             _log(
                 "[stop] tries=%d found=%d moves=%d" % (self.tries, self.found, self.moves)
             )
 
 
-def _watch_dialog(known: set[int], anchor_px: tuple[int, int], pid: int = 0) -> None:
-    mover = _DialogMover(known, anchor_px, pid)
+def _watch_dialog(
+    known: set[int],
+    anchor_px: tuple[int, int],
+    pid: int = 0,
+    fallback=None,
+) -> None:
+    mover = _DialogMover(known, anchor_px, pid, fallback)
     _movers.append(mover)
     if len(_movers) > 5:
         _movers.pop(0)
     mover.start()
 
 
-def open_with_dialog(path: str) -> bool:
-    """弹出系统的「打开方式」对话框。
+def open_with_dialog(path: str, owner_hwnd: int = 0) -> bool:
+    """弹出系统的「打开方式」对话框，并把它挪到鼠标所在屏幕。
 
-    注意：`ShellExecuteW(..., "openas", ...)` 对**已有关联**的文件会直接返回
-    `SE_ERR_NOASSOC(31)` 而不弹窗（这就是「点了没反应」的原因），所以这里走
-    shell32 的 `OpenAs_RunDLL`——资源管理器右键「打开方式」用的同一个入口，
-    Win7~Win11 都能弹出对话框。
+    `ShellExecuteW(..., "openas", ...)` 对已有关联的文件会直接返回
+    `SE_ERR_NOASSOC(31)` 而不弹窗，所以走 shell32 的 `OpenAs_RunDLL`；
+    它偶尔不弹（日志里见过），2.4 秒后自动换 `SHOpenWithDialog` 再试。
     """
     if not sys.platform.startswith("win"):
         return False
@@ -366,24 +363,30 @@ def open_with_dialog(path: str) -> bool:
     target = os.path.normpath(path)
     anchor_px = _cursor_pos_px()
     known = _top_windows()
+
+    def fallback() -> None:
+        _open_with_dialog_api(target, owner_hwnd)
+
     try:
         process = QProcess()
-        process.finished.connect(lambda *_: _launched.remove(process) if process in _launched else None)
+        process.finished.connect(
+            lambda *_: _launched.remove(process) if process in _launched else None
+        )
         process.start("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", target])
         if process.waitForStarted(3000):
             _launched.append(process)
-            _watch_dialog(known, anchor_px, int(process.processId() or 0))
+            _watch_dialog(known, anchor_px, int(process.processId() or 0), fallback)
             return True
     except Exception:  # noqa: BLE001
         pass
-    if _open_with_dialog_api(target):
+    if _open_with_dialog_api(target, owner_hwnd):
         _watch_dialog(known, anchor_px)
         return True
     return False
 
 
-def _open_with_dialog_api(path: str) -> bool:
-    """备用：直接调 SHOpenWithDialog（它是模态的，放后台线程里等）。"""
+def _open_with_dialog_api(path: str, owner_hwnd: int = 0) -> bool:
+    """调 SHOpenWithDialog（Vista+ 官方 API）；它是模态的，放后台线程里等。"""
     try:
         import ctypes
         import threading
@@ -398,10 +401,15 @@ def _open_with_dialog_api(path: str) -> bool:
 
         shell32 = ctypes.windll.shell32
         info = OpenAsInfo(path, None, 0x1 | 0x4)  # 允许注册 + 选择后直接打开
-        threading.Thread(
-            target=lambda: shell32.SHOpenWithDialog(None, ctypes.byref(info)),
-            daemon=True,
-        ).start()
+        owner = wintypes.HWND(int(owner_hwnd or 0))
+
+        def run() -> None:
+            try:
+                shell32.SHOpenWithDialog(owner, ctypes.byref(info))
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
         return True
     except Exception:  # noqa: BLE001
         return False
