@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import autostart
 import backup
 import clipboard_win
 import fileops
@@ -272,6 +273,12 @@ class MainWindow(QMainWindow):
             self._sort_actions[(key, desc)] = action
         self.sort_btn.setMenu(self.sort_menu)
 
+        self.settings_btn = self._tool_button("设置", "开机启动 / 配置目录")
+        self.settings_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.settings_menu = QMenu(self.settings_btn)
+        self.settings_menu.aboutToShow.connect(self._rebuild_settings_menu)
+        self.settings_btn.setMenu(self.settings_menu)
+
         self.shortcut_btn = self._tool_button("?", "快捷键说明（鼠标移上去看）")
         self.shortcut_btn.setFixedSize(24, 26)
         self.shortcut_btn.setCursor(Qt.CursorShape.ArrowCursor)
@@ -292,6 +299,7 @@ class MainWindow(QMainWindow):
         tool_row.addSpacing(10)
         tool_row.addWidget(self.cols_btn)
         tool_row.addWidget(self.sort_btn)
+        tool_row.addWidget(self.settings_btn)
         tool_row.addWidget(self.shortcut_btn)
         tool_row.addStretch(1)
 
@@ -1259,6 +1267,28 @@ class MainWindow(QMainWindow):
         self.counter.setVisible(self.width() >= 880)
 
     # ================================================================== 菜单
+    def _rebuild_settings_menu(self) -> None:
+        menu = self.settings_menu
+        menu.clear()
+        boot = menu.addAction("开机启动（登录后自动打开）")
+        boot.setCheckable(True)
+        boot.setChecked(autostart.enabled())
+        boot.setToolTip(autostart.command())
+        boot.triggered.connect(self._toggle_autostart)
+        menu.addSeparator()
+        menu.addAction("打开配置目录", self._open_userdata)
+        menu.addAction("备份与恢复…", self.open_backup_dialog)
+
+    def _toggle_autostart(self, checked: bool) -> None:
+        ok, message = autostart.set_enabled(bool(checked))
+        self.status.showMessage(message, 4000)
+
+    def _open_userdata(self) -> None:
+        try:
+            os.startfile(str(store.DATA_DIR))  # noqa: S606
+        except Exception:  # noqa: BLE001
+            self.status.showMessage("打不开配置目录", 3000)
+
     def open_backup_dialog(self) -> None:
         dialog = BackupDialog(self)
         dialog.exec()

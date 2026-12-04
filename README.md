@@ -167,6 +167,14 @@
 
 卡片筛选框按文件名子串匹配（不区分大小写，150ms 防抖），切换目录保留筛选词；无匹配时显示「没有匹配的项目」，超过 3 万项的目录跳过逐行隐藏以免卡顿。
 
+## 设置菜单
+
+工具栏 `设置`：
+
+- **开机启动（登录后自动打开）**：勾选后写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `QuickFolderOpener`，登录 Windows 时用 `pythonw.exe` 静默拉起（无黑窗口、绝对路径，工作目录是 system32 也不受影响）；再点一次取消。
+- **打开配置目录**：`userdata/`（`state.json`、`backups/`、`openwith.log`）。
+- **备份与恢复…**：同工具栏 `⇅ 备份`。
+
 ## 备份与恢复
 
 工具栏 `⇅ 备份` 打开：
