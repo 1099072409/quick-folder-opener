@@ -17,6 +17,8 @@ import threading
 from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QProgressDialog
 
+from selectdrag import SelectDragFilter
+
 import clipboard_win
 import fileops
 
@@ -263,16 +265,22 @@ class _CloseGuard(QObject):
 
 
 def install_pane_dnd(window, tile) -> None:
-    """让某个卡片支持拖入/拖出。"""
+    """让某个卡片支持拖入/拖出 + 左键框选。"""
     view = tile.view
-    view.setDragEnabled(True)
+    # 关掉 Qt 内置拖拽：否则拖文件行就变成"拖文件"，无法在条目上框选。
+    # 拖出由 SelectDragFilter 在指针离开视图时自己发起 QDrag。
+    view.setDragEnabled(False)
     view.setAcceptDrops(True)
-    view.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+    view.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
     view.setDefaultDropAction(Qt.DropAction.CopyAction)
     view.setDropIndicatorShown(True)
     drop_filter = PaneDropFilter(window, tile)
     view.viewport().installEventFilter(drop_filter)
     tile._dnd_filter = drop_filter  # 防止被 Python 回收
+
+    select_filter = SelectDragFilter(tile)
+    view.viewport().installEventFilter(select_filter)
+    tile._select_drag = select_filter
 
 
 def install_all(window) -> None:

@@ -818,8 +818,7 @@ class MainWindow(QMainWindow):
         if self.mode == "single":
             self._last_layout_key = None
             self._schedule_reflow()
-        elif scroll:
-            QTimer.singleShot(0, lambda: self.scroll.ensureWidgetVisible(tile, 12, 12))
+        # 故意不自动滚动：点哪张卡片就停在哪，不把整张卡片"拽"进视口
         self._schedule_save()
 
     def _jump_to(self, index: int) -> None:
@@ -1226,7 +1225,7 @@ class MainWindow(QMainWindow):
                 # 2 行起不再对半分：卡片固定 0.75 屏高，第二行露出一部分，靠滚动看全
                 height = max(160, int(avail_h * ROW_RATIO))
 
-        key = (count, cols, rows, height, self.mode, self._active, avail_w)
+        key = (count, cols, rows, height, self.mode, avail_w)
         if key == self._last_layout_key:
             return
         self._last_layout_key = key
