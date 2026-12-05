@@ -178,7 +178,7 @@ class MainWindow(QMainWindow):
         central = QWidget(self)
         central.setObjectName("Root")
         outer = QVBoxLayout(central)
-        outer.setContentsMargins(10, 6, 10, 6)
+        outer.setContentsMargins(8, 6, 8, 6)
         outer.setSpacing(6)
 
         # ---------- 标签条 ----------
@@ -208,7 +208,7 @@ class MainWindow(QMainWindow):
         self.tool_host.setObjectName("ToolHost")
         tool_row = QHBoxLayout(self.tool_host)
         tool_row.setContentsMargins(0, 0, 0, 0)
-        tool_row.setSpacing(4)
+        tool_row.setSpacing(6)
         self.tool_scroll.setWidget(self.tool_host)
 
         btn_add = self._tool_button("＋ 添加文件夹", "选择要打开的文件夹（Ctrl+T）")
@@ -323,8 +323,8 @@ class MainWindow(QMainWindow):
         self.grid_host = QWidget()
         self.grid_host.setObjectName("GridHost")
         self.grid = QGridLayout(self.grid_host)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(12)
+        self.grid.setContentsMargins(6, 6, 6, 6)
+        self.grid.setSpacing(10)
         self.scroll.setWidget(self.grid_host)
 
         self.empty_page = self._build_empty_page()
@@ -1289,9 +1289,14 @@ class MainWindow(QMainWindow):
                 action.setChecked(key == current)
                 action.triggered.connect(lambda _checked=False, k=key: self._set_style(k))
 
-        add_style_actions(style_menu.addMenu("深色"), theme.DARK_STYLES)
-        add_style_actions(style_menu.addMenu("浅色"), theme.LIGHT_STYLES)
+        add_style_actions(style_menu.addMenu("深色（常用）"), theme.DARK_STYLES)
+        add_style_actions(style_menu.addMenu("浅色（常用）"), theme.LIGHT_STYLES)
         add_style_actions(style_menu.addMenu("特殊"), theme.SPECIAL_ORDER)
+        style_menu.addSeparator()
+        style_menu.addAction(
+            f"更多配色…（{len(theme.ALL_DARK) + len(theme.ALL_LIGHT)} 套）",
+            self.open_palette_dialog,
+        )
         style_menu.addSeparator()
         size_menu = style_menu.addMenu("字体大小")
         current_size = int(self._state.get("font_size", 10) or 10)
@@ -1320,6 +1325,21 @@ class MainWindow(QMainWindow):
                 widget.style().polish(widget)
                 widget.update()
         self.update()
+
+    def open_palette_dialog(self) -> None:
+        from palette_dialog import PaletteDialog
+
+        current = self._state.get("style", "gruvbox-material")
+        dialog = PaletteDialog(current, self._preview_style, self)
+        result = dialog.exec()
+        if result and dialog.accepted_with_selection:
+            self._set_style(dialog.selected_style())
+        else:
+            self._set_style(current)  # 取消：退回原来的
+
+    def _preview_style(self, key: str) -> None:
+        self._state["style"] = key
+        self._apply_look()
 
     def _set_font_size(self, size: int) -> None:
         self._state["font_size"] = int(size)

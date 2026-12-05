@@ -10,14 +10,16 @@ bg / ink / acc / acc2 四个色，这里按亮度把骨架样式里的灰阶重�
 所以加一套新配色 = 往 palettes.py 里加一行，不用写样式表。
 """
 
-from palettes import PALETTE_MAP, PALETTES, SPECIAL_STYLES
+from palettes import PALETTE_MAP, PALETTES, QUICK_DARK, QUICK_LIGHT, SPECIAL_STYLES
 
 STYLE_ORDER = [item["id"] for item in PALETTES] + [item["id"] for item in SPECIAL_STYLES]
 STYLE_LABELS = {item["id"]: item["name"] for item in PALETTES + SPECIAL_STYLES}
 STYLE_MODE = {item["id"]: item["mode"] for item in PALETTES + SPECIAL_STYLES}
 
-DARK_STYLES = [item["id"] for item in PALETTES if item["mode"] == "dark"]
-LIGHT_STYLES = [item["id"] for item in PALETTES if item["mode"] == "light"]
+DARK_STYLES = [key for key in QUICK_DARK if key in PALETTE_MAP]
+LIGHT_STYLES = [key for key in QUICK_LIGHT if key in PALETTE_MAP]
+ALL_DARK = [item["id"] for item in PALETTES if item["mode"] == "dark"]
+ALL_LIGHT = [item["id"] for item in PALETTES if item["mode"] == "light"]
 SPECIAL_ORDER = [item["id"] for item in SPECIAL_STYLES]
 
 FONT_SIZES = {"small": 9, "normal": 10, "large": 11, "huge": 12}
@@ -52,17 +54,17 @@ QScrollArea > QWidget > QWidget { background: transparent; }
 #TabStripHost { background: transparent; }
 
 QFrame#TabItem {
-    background: #242424;
-    border: 1px solid #303030;
-    border-bottom: none;
+    background: #202020;
+    border: 1px solid #2c2c2c;
+    border-bottom: 2px solid transparent;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
 }
-QFrame#TabItem:hover { background: #2c2c2c; border-color: #3a3a3a; }
+QFrame#TabItem:hover { background: #262626; }
 QFrame#TabItem[active="true"] {
-    background: #363636;
-    border-color: #4a4a4a;
-    border-top: 2px solid #4cc2ff;
+    background: #2a2a2a;
+    border-color: #343434;
+    border-bottom: 2px solid #4cc2ff;
 }
 QLabel#TabTitle { color: #a9a9a9; }
 QFrame#TabItem:hover QLabel#TabTitle { color: #e2e2e2; }
@@ -93,16 +95,16 @@ QToolButton#AddTab:hover { background: #2e2e2e; color: #ffffff; }
 
 QToolButton#Tool {
     border: 1px solid transparent;
-    border-radius: 6px;
-    padding: 4px 10px;
+    border-radius: 8px;
+    padding: 5px 10px;
     color: #cfcfcf;
     background: transparent;
 }
 QToolButton#Tool:hover { background: #2a2a2a; color: #ffffff; }
 QToolButton#Tool:pressed { background: #333333; }
 QToolButton#Tool:checked {
-    background: #26384a;
-    border-color: #3b6a8f;
+    background: transparent;
+    border: 1px solid #3b6a8f;
     color: #ffffff;
 }
 QToolButton#Tool:disabled { color: #5a5a5a; }
@@ -209,6 +211,8 @@ QTableView#FileView::item { padding: 2px 4px; border-radius: 4px; color: #dcdcdc
 QTableView#FileView::item:hover { background: #2d2d2d; }
 QTableView#FileView::item:selected { background: #2b4a63; color: #ffffff; }
 QHeaderView::section {
+    padding: 7px 12px;
+    font-weight: 500;
     background: #232323;
     color: #9a9a9a;
     border: none;

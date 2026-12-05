@@ -199,7 +199,8 @@ class FolderTile(QFrame):
         self.filter_edit.setObjectName("TileFilter")
         self.filter_edit.setPlaceholderText("筛选当前文件夹…")
         self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.setFixedHeight(24)
+        self.filter_edit.setFixedHeight(26)
+        self.filter_edit.setMaximumWidth(280)
         self.filter_edit.textChanged.connect(self._on_filter_changed)
 
         # ---------- 文件列表（QTreeView 同时承担列表/详情） ----------
@@ -232,7 +233,7 @@ class FolderTile(QFrame):
         self.view.setColumnWidth(2, 90)
         self.view.setColumnWidth(3, 125)
         self.view.verticalHeader().setVisible(False)
-        self.view.verticalHeader().setDefaultSectionSize(0)
+        self.view.verticalHeader().setDefaultSectionSize(26)
         self._header.sectionClicked.connect(self._on_header_clicked)
 
         self.empty_label = QLabel("此文件夹为空", self)
