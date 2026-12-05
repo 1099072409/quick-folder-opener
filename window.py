@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QByteArray, QDir, QEvent, QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -37,10 +37,10 @@ from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
 import store
+import theme
 from store import save_state
 from tabs import TabItem, TabStrip
 from tile import FolderTile, normalize_dir
-from theme import QSS
 
 
 ROW_RATIO = 0.75  # 2 行起每张卡片的高度 = 视口高度 × 这个比例，其余靠滚动
@@ -125,7 +125,12 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("快捷文件夹打开")
         self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon))
-        self.setStyleSheet(QSS)
+        self.setStyleSheet(
+            theme.build_qss(
+                self._state.get("style", "gruvbox-material"),
+                self._state.get("font_size", 10),
+            )
+        )
         self.setAcceptDrops(True)
         self.setMinimumSize(780, 460)  # 低于这个宽度工具栏就挤了（仍可滚轮横向滚动）
 
@@ -1274,9 +1279,59 @@ class MainWindow(QMainWindow):
         boot.setChecked(autostart.enabled())
         boot.setToolTip(autostart.command())
         boot.triggered.connect(self._toggle_autostart)
+        style_menu = menu.addMenu("外观")
+        current = self._state.get("style", "gruvbox-material")
+
+        def add_style_actions(target_menu, keys):
+            for key in keys:
+                action = target_menu.addAction(theme.STYLE_LABELS[key])
+                action.setCheckable(True)
+                action.setChecked(key == current)
+                action.triggered.connect(lambda _checked=False, k=key: self._set_style(k))
+
+        add_style_actions(style_menu.addMenu("深色"), theme.DARK_STYLES)
+        add_style_actions(style_menu.addMenu("浅色"), theme.LIGHT_STYLES)
+        add_style_actions(style_menu.addMenu("特殊"), theme.SPECIAL_ORDER)
+        style_menu.addSeparator()
+        size_menu = style_menu.addMenu("字体大小")
+        current_size = int(self._state.get("font_size", 10) or 10)
+        for size, label in ((9, "小 9pt"), (10, "标准 10pt"), (11, "大 11pt"), (12, "特大 12pt")):
+            action = size_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(size == current_size)
+            action.triggered.connect(lambda _checked=False, s=size: self._set_font_size(s))
         menu.addSeparator()
         menu.addAction("打开配置目录", self._open_userdata)
         menu.addAction("备份与恢复…", self.open_backup_dialog)
+
+    def _apply_look(self) -> None:
+        style = self._state.get("style", "gruvbox-material")
+        size = int(self._state.get("font_size", 10) or 10)
+        qss = theme.build_qss(style, size)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(qss)
+            app.setPalette(theme.build_palette(style))
+            app.setFont(QFont("Microsoft YaHei UI", size))
+        self.setStyleSheet(qss)
+        for tile in self.tiles:
+            for widget in (tile, tile.view, tile.view.viewport()):
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+                widget.update()
+        self.update()
+
+    def _set_font_size(self, size: int) -> None:
+        self._state["font_size"] = int(size)
+        self._apply_look()
+        self._schedule_save()
+        self.status.showMessage(f"字体大小：{size}pt", 3000)
+
+    def _set_style(self, key: str) -> None:
+        self._state["style"] = key
+        self._apply_look()
+        self._schedule_save()
+        self.status.showMessage(f"外观：{theme.STYLE_LABELS.get(key, key)}", 3000)
 
     def _toggle_autostart(self, checked: bool) -> None:
         ok, message = autostart.set_enabled(bool(checked))

@@ -24,6 +24,8 @@ DEFAULT_STATE = {
     "sort_desc": False,
     "view_mode": "list",     # list | details（新标签默认视图）
     "min_tile_width": 340,   # 平铺时单块最小宽度（决定列数）
+    "style": "gruvbox-material",  # 外观：palettes.py 里的配色 id，或 comic
+    "font_size": 10,         # 界面字号（pt），9-12
     "geometry": "",          # 窗口几何，base64(saveGeometry)
     "maximized": False,
 }
@@ -73,6 +75,13 @@ def load_state() -> dict:
     state["layout_cols"] = max(0, min(5, state["layout_cols"]))
     state["min_tile_width"] = max(220, min(900, state["min_tile_width"]))
 
+    if not isinstance(state.get("style"), str) or not state["style"]:
+        state["style"] = "gruvbox-material"
+    state.pop("accent", None)  # 旧版字段，已合并进 style
+    try:
+        state["font_size"] = max(9, min(12, int(state.get("font_size", 10))))
+    except (TypeError, ValueError):
+        state["font_size"] = 10
     if state.get("sort_key") not in ("name", "date"):
         state["sort_key"] = "name"
     state["sort_desc"] = _as_bool(state.get("sort_desc"))

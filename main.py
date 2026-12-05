@@ -7,36 +7,18 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtGui import QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
 from store import load_state
-from theme import QSS
+from theme import build_palette, build_qss
 from extras import install_extras
 from window import MainWindow
 
 
-def _dark_palette() -> QPalette:
-    """Fusion 风格下把调色板整体压深，避免未显式着色的区域露白。"""
-    palette = QPalette()
-    colors = {
-        QPalette.ColorRole.Window: "#1b1b1b",
-        QPalette.ColorRole.WindowText: "#e6e6e6",
-        QPalette.ColorRole.Base: "#1f1f1f",
-        QPalette.ColorRole.AlternateBase: "#262626",
-        QPalette.ColorRole.Text: "#e6e6e6",
-        QPalette.ColorRole.Button: "#2a2a2a",
-        QPalette.ColorRole.ButtonText: "#e6e6e6",
-        QPalette.ColorRole.BrightText: "#ffffff",
-        QPalette.ColorRole.Highlight: "#2b4a63",
-        QPalette.ColorRole.HighlightedText: "#ffffff",
-        QPalette.ColorRole.ToolTipBase: "#2c2c2c",
-        QPalette.ColorRole.ToolTipText: "#ededed",
-        QPalette.ColorRole.PlaceholderText: "#7d7d7d",
-    }
-    for role, value in colors.items():
-        palette.setColor(role, QColor(value))
-    return palette
+def _dark_palette(style: str = "dark") -> QPalette:
+    """兼容旧引用：实际实现在 theme.build_palette。"""
+    return build_palette(style)
 
 
 def main() -> int:
@@ -45,11 +27,14 @@ def main() -> int:
     app.setApplicationDisplayName("快捷文件夹打开")
     app.setOrganizationName("QuickFolders")
     app.setStyle("Fusion")
-    app.setPalette(_dark_palette())
-    app.setFont(QFont("Microsoft YaHei UI", 9))
-    app.setStyleSheet(QSS)  # 对话框等顶层窗口也能吃到深色样式
+    state = load_state()
+    style = state.get("style", "gruvbox-material")
+    font_size = int(state.get("font_size", 10) or 10)
+    app.setPalette(build_palette(style))
+    app.setFont(QFont("Microsoft YaHei UI", font_size))
+    app.setStyleSheet(build_qss(style, font_size))  # 对话框也吃这套样式
 
-    window = MainWindow(load_state())
+    window = MainWindow(state)
     install_extras(window)
     window.show()
     return app.exec()

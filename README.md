@@ -180,6 +180,20 @@
 
 工具栏 `设置`：
 
+- **外观**：14 套配色 + 1 套特殊风格，点一下立刻换、自动记住（`state.json` 的 `style`）。
+
+  | 分组 | 配色 |
+  | --- | --- |
+  | 深色 | Gruvbox 暖木、Nord 北极、Tokyo Night、Catppuccin 摩卡、Dracula 德古拉、Everforest 森、Ayu 暗夜、Rosé Pine 玫瑰松、Synthwave 复古、赛博朋克 |
+  | 浅色 | 苹果风、Notion 风、米黄护眼、纸白 |
+  | 特殊 | 漫画风（米黄底 + 粗黑边 + 高饱和红黄） |
+
+  配色库来自「值班决策app」的 `data/palettes.json`（310 套精选），只取 `bg / ink / acc` 三个色，
+  样式表里的整套灰阶由亮度插值生成：中性色 = `bg→ink` 之间按原亮度重算，强调色 = `acc`，
+  选中底色 = `bg` 与 `acc` 混 34%（浅色 24%）。加配色只需往 `palettes.py` 加一行。
+
+- **字体大小**：小 9pt / 标准 10pt / 大 11pt / 特大 12pt（同样即时生效并记住）。
+
 - **开机启动（登录后自动打开）**：勾选后写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `QuickFolderOpener`，登录 Windows 时用 `pythonw.exe` 静默拉起（无黑窗口、绝对路径，工作目录是 system32 也不受影响）；再点一次取消。
 - **打开配置目录**：`userdata/`（`state.json`、`backups/`、`openwith.log`）。
 - **备份与恢复…**：同工具栏 `⇅ 备份`。
