@@ -26,6 +26,7 @@ DEFAULT_STATE = {
     "min_tile_width": 340,   # 平铺时单块最小宽度（决定列数）
     "style": "gruvbox-material",  # 外观：palettes.py 里的配色 id，或 comic
     "font_size": 10,         # 界面字号（pt），9-12
+    "form": "classic",       # 形态：classic|soft|sharp|mech|comic|brutal|editorial|terminal|y2k|flat
     "geometry": "",          # 窗口几何，base64(saveGeometry)
     "maximized": False,
 }
@@ -78,6 +79,8 @@ def load_state() -> dict:
     if not isinstance(state.get("style"), str) or not state["style"]:
         state["style"] = "gruvbox-material"
     state.pop("accent", None)  # 旧版字段，已合并进 style
+    if not isinstance(state.get("form"), str) or not state["form"]:
+        state["form"] = "classic"
     try:
         state["font_size"] = max(9, min(12, int(state.get("font_size", 10))))
     except (TypeError, ValueError):

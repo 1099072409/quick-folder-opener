@@ -566,6 +566,7 @@ class MainWindow(QMainWindow):
             self._set_active(len(workspace.tiles) - 1)
         self._last_layout_key = None
         self._schedule_reflow()
+        self._apply_tile_skin(tile)  # 新卡片也要吃到形态描边/行高
         self._schedule_save()
         if same_count:
             self.status.showMessage(
@@ -1291,7 +1292,13 @@ class MainWindow(QMainWindow):
 
         add_style_actions(style_menu.addMenu("深色（常用）"), theme.DARK_STYLES)
         add_style_actions(style_menu.addMenu("浅色（常用）"), theme.LIGHT_STYLES)
-        add_style_actions(style_menu.addMenu("特殊"), theme.SPECIAL_ORDER)
+        form_menu = style_menu.addMenu("形态")
+        current_form = self._state.get("form", "classic")
+        for key in theme.FORM_ORDER:
+            action = form_menu.addAction(theme.FORM_LABELS[key])
+            action.setCheckable(True)
+            action.setChecked(key == current_form)
+            action.triggered.connect(lambda _checked=False, k=key: self._set_form(k))
         style_menu.addSeparator()
         style_menu.addAction(
             f"更多配色…（{len(theme.ALL_DARK) + len(theme.ALL_LIGHT)} 套）",
@@ -1309,10 +1316,27 @@ class MainWindow(QMainWindow):
         menu.addAction("打开配置目录", self._open_userdata)
         menu.addAction("备份与恢复…", self.open_backup_dialog)
 
+    def _apply_tile_skin(self, tile) -> None:
+        style = self._state.get("style", "gruvbox-material")
+        form = self._state.get("form", "classic")
+        outline = theme.form_outline(style, form)
+        if outline:
+            width, color = outline
+            tile.setStyleSheet(
+                'QFrame#FolderTile, QFrame#FolderTile[active="true"]'
+                " { border: %dpx solid %s; }" % (width, color)
+            )
+        else:
+            tile.setStyleSheet("")
+        tile.view.verticalHeader().setDefaultSectionSize(
+            int(round(26 * theme.form_density(form)))
+        )
+
     def _apply_look(self) -> None:
         style = self._state.get("style", "gruvbox-material")
         size = int(self._state.get("font_size", 10) or 10)
-        qss = theme.build_qss(style, size)
+        form = self._state.get("form", "classic")
+        qss = theme.build_qss(style, size, form)
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(qss)
@@ -1320,7 +1344,8 @@ class MainWindow(QMainWindow):
             app.setFont(QFont("Microsoft YaHei UI", size))
         self.setStyleSheet(qss)
         for tile in self.tiles:
-            for widget in (tile, tile.view, tile.view.viewport()):
+            self._apply_tile_skin(tile)
+            for widget in (tile, tile.view.viewport()):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
                 widget.update()
@@ -1340,6 +1365,12 @@ class MainWindow(QMainWindow):
     def _preview_style(self, key: str) -> None:
         self._state["style"] = key
         self._apply_look()
+
+    def _set_form(self, key: str) -> None:
+        self._state["form"] = key
+        self._apply_look()
+        self._schedule_save()
+        self.status.showMessage(f"形态：{theme.FORM_LABELS.get(key, key)}", 3000)
 
     def _set_font_size(self, size: int) -> None:
         self._state["font_size"] = int(size)

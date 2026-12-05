@@ -22,6 +22,27 @@ ALL_DARK = [item["id"] for item in PALETTES if item["mode"] == "dark"]
 ALL_LIGHT = [item["id"] for item in PALETTES if item["mode"] == "light"]
 SPECIAL_ORDER = [item["id"] for item in SPECIAL_STYLES]
 
+
+# ---------------------------------------------------------------- 形态（形状/字重/密度）
+# r: 圆角倍数  bw: 描边宽度(0=沿用)  fw: 字重  mono: 等宽字体
+# density: 行高倍数  outline: 用 ink 画粗描边（漫画/粗野）  gradient: 卡片渐变  flat: 无边框
+FORMS = [
+    {"id": "classic", "name": "经典卡片", "r": 1.0, "bw": 0, "fw": 400, "density": 1.0},
+    {"id": "soft", "name": "柔和圆角", "r": 1.9, "bw": 0, "fw": 500, "density": 1.05},
+    {"id": "sharp", "name": "直角锐界", "r": 0.0, "bw": 0, "fw": 500, "density": 1.0},
+    {"id": "mech", "name": "机械硬壳", "r": 0.0, "bw": 2, "fw": 700, "density": 1.0, "outline": True},
+    {"id": "comic", "name": "漫画分格", "r": 0.12, "bw": 3, "fw": 900, "density": 1.12, "outline": True},
+    {"id": "brutal", "name": "新粗野", "r": 0.0, "bw": 3, "fw": 900, "density": 1.0, "outline": True},
+    {"id": "editorial", "name": "杂志编辑", "r": 0.25, "bw": 0, "fw": 600, "density": 1.2, "serif": True},
+    {"id": "terminal", "name": "终端命令行", "r": 0.0, "bw": 0, "fw": 500, "density": 0.95, "mono": True},
+    {"id": "y2k", "name": "Y2K 千禧", "r": 2.6, "bw": 1, "fw": 700, "density": 1.05, "gradient": True},
+    {"id": "flat", "name": "极简平面", "r": 0.7, "bw": 0, "fw": 500, "density": 1.0, "flat": True},
+]
+
+FORM_MAP = {item["id"]: item for item in FORMS}
+FORM_ORDER = [item["id"] for item in FORMS]
+FORM_LABELS = {item["id"]: item["name"] for item in FORMS}
+
 FONT_SIZES = {"small": 9, "normal": 10, "large": 11, "huge": 12}
 
 # 骨架里属于"强调色"的字面量 → 用 acc / 选中色替换（其余灰阶走亮度插值）
@@ -394,10 +415,98 @@ def _remap_neutrals(qss: str, bg: str, ink: str) -> str:
     return re.sub(r"#[0-9a-fA-F]{6}", replace, qss)
 
 
-def build_qss(style: str = "gruvbox-material", font_size: int = 10) -> str:
+
+
+def _apply_form(qss: str, form: str, ink: str) -> str:
+    """按形态改圆角、描边、字体。所有改动都在生成好的样式表上做。"""
+    import re
+
+    spec = FORM_MAP.get(form) or FORM_MAP["classic"]
+
+    # 圆角整体缩放
+    radius_ratio = float(spec.get("r", 1.0))
+
+    def scale_radius(match) -> str:
+        value = int(match.group(2))
+        return f"{match.group(1)}{int(round(value * radius_ratio))}px"
+
+    qss = re.sub(r"(border-radius:\s*)(\d+)px", scale_radius, qss)
+    qss = re.sub(r"(border-(?:top|bottom)-(?:left|right)-radius:\s*)(\d+)px", scale_radius, qss)
+
+    border = int(spec.get("bw", 0) or 0)
+    if border >= 2:
+        qss = qss.replace("border: 1px solid", f"border: {border}px solid")
+        qss = qss.replace("border-bottom: 1px solid", f"border-bottom: {border}px solid")
+        qss = qss.replace("border-bottom: 2px solid", f"border-bottom: {border}px solid")
+
+    extra = []
+    if spec.get("outline"):
+        # 漫画/机械/粗野：面板与控件用正文色描边，硬朗
+        width = border or 2
+        extra.append(
+            "QFrame#FolderTile, QFrame#FolderTile[active=\"true\"], QFrame#TabItem,"
+            " QFrame#TabItem[active=\"true\"], QFrame#PathBar, QTableView#FileView,"
+            " QLineEdit#PathEdit, QLineEdit#TileFilter, QToolButton#Tool,"
+            " QToolButton#Tool:hover, QToolButton#Tool:checked, QMenu, QPushButton,"
+            " QPushButton:default { border: %dpx solid %s; }" % (width, ink)
+        )
+        extra.append("QHeaderView::section { border-bottom: %dpx solid %s; }" % (width, ink))
+    if spec.get("flat"):
+        extra.append(
+            "QFrame#FolderTile, QFrame#FolderTile[active=\"true\"], QFrame#PathBar,"
+            " QTableView#FileView, QLineEdit#PathEdit, QLineEdit#TileFilter,"
+            " QToolButton#Tool, QToolButton#Tool:hover, QToolButton#Tool:checked"
+            " { border: 1px solid transparent; }"
+        )
+    if spec.get("gradient"):
+        extra.append(
+            "QFrame#FolderTile { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+            " stop:0 rgba(255,255,255,0.10), stop:1 rgba(255,255,255,0.00)); }"
+        )
+    if spec.get("mono"):
+        extra.append(
+            'QWidget { font-family: "Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace; }'
+        )
+    if form == "comic":
+        extra.append(
+            'QLabel#TileTitle, QLabel#TabTitle, QToolButton#Tool {'
+            ' font-family: "Comic Sans MS", "Microsoft YaHei UI", sans-serif;'
+            " letter-spacing: 0.5px; }"
+        )
+    if spec.get("serif"):
+        extra.append(
+            'QLabel#TileTitle, QLabel#TabTitle { font-family: "Georgia", "Songti SC", serif; }'
+        )
+    weight = int(spec.get("fw", 400) or 400)
+    if weight != 400:
+        extra.append("QWidget { font-weight: %d; }" % weight)
+    if extra:
+        qss += "\n" + "\n".join(extra) + "\n"
+    return qss
+
+
+def form_outline(style: str, form: str) -> tuple[int, str] | None:
+    """形态需要粗描边时返回 (宽度, 颜色)，否则 None。
+
+    卡片上用**控件级**样式表设，因为调色板里的
+    `QFrame#FolderTile[active="true"]` 特异性更高，全局样式表压不住它。
+    """
+    spec = FORM_MAP.get(form) or FORM_MAP["classic"]
+    if not spec.get("outline"):
+        return None
+    palette_spec = PALETTE_MAP.get(style) or PALETTES[0]
+    return int(spec.get("bw", 2) or 2), palette_spec["ink"]
+
+
+def form_density(form: str) -> float:
+    return float((FORM_MAP.get(form) or FORM_MAP["classic"]).get("density", 1.0))
+
+def build_qss(
+    style: str = "gruvbox-material", font_size: int = 10, form: str = "classic"
+) -> str:
     """按配色生成整套样式表。"""
     size = int(font_size) if font_size else 10
-    if style == "comic":
+    if style == "comic":  # 旧版独立漫画风，保留兼容
         qss = (_QSS_TEMPLATE + _COMIC_OVERRIDE).replace("__FONT__", str(size))
         for literal, kind in _ACCENT_LITERALS.items():
             qss = qss.replace(literal, "#ffe066" if kind == "sel" else "#ff3b30")
@@ -411,7 +520,11 @@ def build_qss(style: str = "gruvbox-material", font_size: int = 10) -> str:
     for literal, kind in _ACCENT_LITERALS.items():
         qss = qss.replace(literal, "__SEL__" if kind == "sel" else "__ACC__")
     qss = _remap_neutrals(qss, bg, ink)
-    qss = qss.replace("__SEL__", selection).replace("__ACC__", acc)
+    qss = (
+        qss.replace("__SEL__", selection)
+        .replace("__ACC__", acc)
+        .replace("__ACCENT__", acc)
+    )
     qss = qss.replace("__FONT__", str(size))
 
     if not dark:
@@ -420,7 +533,7 @@ def build_qss(style: str = "gruvbox-material", font_size: int = 10) -> str:
             "QTableView#FileView::item:selected, QListView::item:selected,"
             "QListWidget::item:selected, QMenu::item:selected { color: %s; }\n" % ink
         )
-    return qss
+    return _apply_form(qss, form, ink)
 
 
 def build_palette(style: str = "gruvbox-material"):

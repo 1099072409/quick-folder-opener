@@ -30,9 +30,10 @@ def main() -> int:
     state = load_state()
     style = state.get("style", "gruvbox-material")
     font_size = int(state.get("font_size", 10) or 10)
+    form = state.get("form", "classic")
     app.setPalette(build_palette(style))
     app.setFont(QFont("Microsoft YaHei UI", font_size))
-    app.setStyleSheet(build_qss(style, font_size))  # 对话框也吃这套样式
+    app.setStyleSheet(build_qss(style, font_size, form))  # 对话框也吃这套样式
 
     window = MainWindow(state)
     install_extras(window)
