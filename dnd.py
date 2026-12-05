@@ -89,6 +89,24 @@ class PaneDropFilter(QObject):
     def _busy(self) -> bool:
         return self._worker is not None and self._worker.isRunning()
 
+    @staticmethod
+    def _same_dir_filter(paths: list[str], target: str) -> tuple[list[str], int]:
+        """把"本来就在目标目录里"的项挑出去，返回 (要处理的, 跳过的数量)。
+
+        防止多选后手一抖又拖回同一个文件夹，平白生成一堆 `(1)` 副本。
+        """
+        target_key = os.path.normcase(os.path.normpath(target))
+        keep: list[str] = []
+        skipped = 0
+        for path in paths:
+            item_key = os.path.normcase(os.path.normpath(path))
+            parent_key = os.path.normcase(os.path.normpath(os.path.dirname(path)))
+            if item_key == target_key or parent_key == target_key:
+                skipped += 1
+            else:
+                keep.append(path)
+        return keep, skipped
+
     # ------------------------------------------------------------------ 事件
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         etype = event.type()
@@ -124,6 +142,13 @@ class PaneDropFilter(QObject):
 
             action = self._action(event)
             target = self._target_dir(event.position().toPoint())
+            paths, skipped = self._same_dir_filter(paths, target)
+            if not paths:
+                self.window.status.showMessage("源和目标在同一个文件夹，未做改动", 3000)
+                event.ignore()
+                return True
+            if skipped:
+                self.window.status.showMessage(f"跳过 {skipped} 个（已在目标文件夹里）", 3000)
             self._start_transfer(paths, target, action)
             event.setDropAction(action)
             event.accept()
