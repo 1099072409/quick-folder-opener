@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import icons
+from preview import PreviewController
 import shellops
 from fileops import format_size, selected_summary
 from pathbar import PathBar
@@ -261,6 +262,7 @@ class FolderTile(QFrame):
         self.view.customContextMenuRequested.connect(self._show_item_menu)
         self.view.clicked.connect(lambda _idx: self.activated.emit(self))
         self.view.selectionModel().selectionChanged.connect(self._update_status)
+        self._preview = PreviewController(self)
 
         self._header = self.view.horizontalHeader()
         self._header.setStretchLastSection(False)
