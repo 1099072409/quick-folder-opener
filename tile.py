@@ -127,6 +127,7 @@ class FolderTile(QFrame):
     pathChanged = Signal(object)
     operationRequested = Signal(str)
     sortRequested = Signal(str, bool)
+    searchRequested = Signal(object)
     viewModeChanged = Signal(object, str)
     notice = Signal(str)
 
@@ -208,6 +209,14 @@ class FolderTile(QFrame):
             self._sort_actions[(key, desc)] = action
         self.sort_btn.setMenu(self.sort_menu)
 
+        self.search_btn = QToolButton(self)
+        self.search_btn.setObjectName("TileBtn")
+        self.search_btn.setText("搜")
+        self.search_btn.setToolTip("搜索子目录（Ctrl+Shift+F）")
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.search_btn.setFixedSize(24, 22)
+        self.search_btn.clicked.connect(lambda: self.searchRequested.emit(self))
+
         self.refresh_btn = self._nav_button(icons.refresh_icon(), "刷新（F5）", self.refresh)
         self.refresh_btn.setIconSize(QSize(15, 15))
         self.close_btn = self._nav_button(icons.close_icon(), "移除此文件夹", self._emit_close)
@@ -217,6 +226,7 @@ class FolderTile(QFrame):
         head.addWidget(self.fwd_btn)
         head.addWidget(self.up_btn)
         head.addWidget(self.path_bar, 1)
+        head.addWidget(self.search_btn)
         head.addWidget(self.sort_btn)
         head.addWidget(self.view_btn)
         head.addWidget(self.refresh_btn)

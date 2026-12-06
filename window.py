@@ -387,6 +387,7 @@ class MainWindow(QMainWindow):
         sc("Ctrl+W", self.close_active)
         sc("Ctrl+R", self.refresh_active)
         sc("Ctrl+Shift+R", self.refresh_all)
+        sc("Ctrl+Shift+F", lambda: self.open_search_dialog(None))
         sc("Ctrl+Shift+W", self.close_all)
         sc("Ctrl+Tab", self.next_tab)
         sc("Ctrl+Shift+Tab", self.prev_tab)
@@ -479,6 +480,7 @@ class MainWindow(QMainWindow):
         tile.sortRequested.connect(lambda key, desc, t=tile: t.set_sort(key, desc))
         tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
         tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
+        tile.searchRequested.connect(self.open_search_dialog)
 
     def open_folders_as_new_group(self, paths: list[str]) -> Workspace | None:
         return self.open_paths_as_new_group(self._next_group_name(), paths)
@@ -1363,6 +1365,20 @@ class MainWindow(QMainWindow):
                 widget.style().polish(widget)
                 widget.update()
         self.update()
+
+    def open_search_dialog(self, tile=None) -> None:
+        from search_dialog import SearchDialog
+
+        target = tile or self._active_tile()
+        if target is None:
+            self.status.showMessage("先添加一个文件夹再搜索", 3000)
+            return
+        dialog = SearchDialog(target, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        dialog.input.setFocus()
 
     def open_palette_dialog(self) -> None:
         from palette_dialog import PaletteDialog
