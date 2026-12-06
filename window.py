@@ -1508,6 +1508,9 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
+        tools_menu.addAction("终端面板…", self.open_terminal_panel)
+        tools_menu.addAction("标签视图…", self.open_tag_view)
+        tools_menu.addAction("版本历史…", self.open_versions_dialog)
         tools_menu.addAction("按规则整理当前文件夹…", self.open_organize_dialog)
         tools_menu.addAction("计划同步…", self.open_schedule_dialog)
         tools_menu.addAction("传输任务…", self.open_task_panel)
@@ -1877,6 +1880,36 @@ class MainWindow(QMainWindow):
         dialog.reload()
         dialog.show()
         dialog.raise_()
+
+    def open_terminal_panel(self) -> None:
+        from terminal_panel import TerminalPanel
+
+        tile = self._active_tile()
+        cwd = tile.current_path if tile else os.path.expanduser("~")
+        dialog = getattr(self, "_terminal", None)
+        if dialog is None or not dialog.isVisible():
+            dialog = TerminalPanel(cwd, self)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+            self._terminal = dialog
+        else:
+            dialog.set_cwd(cwd)
+        dialog.show()
+        dialog.raise_()
+
+    def open_tag_view(self) -> None:
+        from tagview import TagViewDialog
+
+        TagViewDialog(self, self).exec()
+
+    def open_versions_dialog(self) -> None:
+        from versions_dialog import VersionsDialog
+
+        tile = self._active_tile()
+        paths = tile.selected_paths() if tile else []
+        if len(paths) != 1:
+            self.status.showMessage("先选中一个文件再查看版本历史", 2500)
+            return
+        VersionsDialog(paths[0], self).exec()
 
     def open_organize_dialog(self) -> None:
         from organize import OrganizeDialog

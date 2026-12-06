@@ -159,7 +159,28 @@ TEXT_EXTS = {".txt", ".md", ".markdown", ".log", ".csv", ".json", ".yml", ".yaml
              ".xml", ".ini", ".cfg", ".conf", ".py", ".js", ".ts", ".html", ".css", ".sql"}
 
 
+_TEXT_CACHE: dict[tuple[str, float, int], str] = {}
+_TEXT_CACHE_LIMIT = 200
+
+
 def extract_text(path: str, limit: int = 400_000) -> str:
+    """带缓存：同一文件（mtime+大小未变）只解析一次。"""
+    try:
+        stat = os.stat(path)
+        key = (path, stat.st_mtime, stat.st_size)
+    except OSError:
+        return ""
+    cached = _TEXT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    text = _extract_text_uncached(path, limit)
+    if len(_TEXT_CACHE) >= _TEXT_CACHE_LIMIT:
+        _TEXT_CACHE.pop(next(iter(_TEXT_CACHE)), None)
+    _TEXT_CACHE[key] = text
+    return text
+
+
+def _extract_text_uncached(path: str, limit: int = 400_000) -> str:
     ext = os.path.splitext(path)[1].lower()
     try:
         if ext in TEXT_EXTS:

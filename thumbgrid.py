@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 
 from PySide6.QtCore import QModelIndex, QRect, QSize, Qt
@@ -19,10 +20,23 @@ CACHE_LIMIT = 400
 
 
 class ThumbCache:
-    """路径 → (mtime, 缩略图)，超过上限丢最旧的。"""
+    """路径 → (mtime, 缩略图)；内存 LRU + 落盘缓存（重启后秒出图）。"""
 
-    def __init__(self) -> None:
+    def __init__(self, disk_dir: str | None = None) -> None:
         self._items: dict[str, tuple[float, QPixmap]] = {}
+        self.disk_dir = disk_dir or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "userdata", "thumbs"
+        )
+        try:
+            os.makedirs(self.disk_dir, exist_ok=True)
+        except OSError:
+            self.disk_dir = ""
+
+    def _disk_path(self, path: str, mtime: float, size: int) -> str:
+        if not self.disk_dir:
+            return ""
+        key = hashlib.md5(f"{path}|{int(mtime)}|{size}".encode("utf-8")).hexdigest()
+        return os.path.join(self.disk_dir, key + ".png")
 
     def get(self, path: str, size: int = THUMB_SIZE) -> QPixmap | None:
         ext = os.path.splitext(path)[1].lower()
@@ -35,6 +49,13 @@ class ThumbCache:
         cached = self._items.get(path)
         if cached and cached[0] == mtime:
             return cached[1]
+
+        disk = self._disk_path(path, mtime, size)
+        if disk and os.path.exists(disk):
+            pixmap = QPixmap(disk)
+            if not pixmap.isNull():
+                self._items[path] = (mtime, pixmap)
+                return pixmap
 
         if ext == ".pdf":
             pixmap = pdfthumb.render_page(path, max(160, size * 2))
@@ -56,6 +77,11 @@ class ThumbCache:
         if image.isNull():
             return None
         pixmap = QPixmap.fromImage(image)
+        if disk:
+            try:
+                pixmap.save(disk, "PNG")
+            except Exception:  # noqa: BLE001
+                pass
         if len(self._items) >= CACHE_LIMIT:
             self._items.pop(next(iter(self._items)), None)
         self._items[path] = (mtime, pixmap)

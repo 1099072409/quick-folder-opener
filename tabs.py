@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -54,6 +54,7 @@ class TabItem(QFrame):
     contextRequested = Signal(object, QPoint)
     dragMoved = Signal(object, QPoint)   # (self, 全局坐标)
     dragFinished = Signal(object)
+    fileHovered = Signal(object)         # 有文件拖到标签上
 
     def __init__(self, workspace, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -112,6 +113,25 @@ class TabItem(QFrame):
         elif event.button() == Qt.MouseButton.MiddleButton:
             self.closeRequested.emit(self)
         super().mousePressEvent(event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            if not getattr(self, "_hover_timer", None):
+                self._hover_timer = QTimer(self)
+                self._hover_timer.setSingleShot(True)
+                self._hover_timer.setInterval(420)
+                self._hover_timer.timeout.connect(lambda: self.fileHovered.emit(self))
+            self._hover_timer.start()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        timer = getattr(self, "_hover_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        # 落在标签上不接管，交给卡片处理；这里只负责切组
+        event.ignore()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if not (event.buttons() & Qt.MouseButton.LeftButton):
@@ -194,6 +214,7 @@ class TabStrip(QWidget):
         item.contextRequested.connect(self.contextRequested)
         item.dragMoved.connect(self._on_drag_moved)
         item.dragFinished.connect(lambda _item: self.orderChanged.emit())
+        item.fileHovered.connect(self._on_file_hovered)
         self.row.insertWidget(max(0, self.row.count() - 2), item)  # 插到「＋」之前
         self.items.append(item)
         self._update_min_width()
@@ -240,6 +261,12 @@ class TabStrip(QWidget):
             item.setFixedWidth(int(per))
         total = count * per + spacing * count + self.add_btn.width() + 8
         self.container.setMinimumWidth(int(total))
+
+    def _on_file_hovered(self, item) -> None:
+        index = self.index_of(item)
+        if index >= 0:
+            self.set_active(index)
+            self.activated.emit(item)
 
     def _on_drag_moved(self, item, global_pos) -> None:
         """拖动中实时换位。"""

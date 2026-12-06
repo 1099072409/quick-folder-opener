@@ -189,8 +189,12 @@ class CompareDialog(QDialog):
             return
 
         done = {"count": 0, "errors": []}
+        import versions
+
         for src, dst in created + replaced:
             try:
+                if os.path.exists(dst) and os.path.isfile(dst):
+                    versions.snapshot(dst)  # 覆盖前留一份，可回滚
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.isdir(src):
                     shutil.copytree(src, dst, dirs_exist_ok=True)
