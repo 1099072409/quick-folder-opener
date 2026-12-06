@@ -244,13 +244,37 @@ class FolderTile(QFrame):
         head.addWidget(self.back_btn)
         head.addWidget(self.fwd_btn)
         head.addWidget(self.up_btn)
+        self.more_btn = QToolButton(self)
+        self.more_btn.setObjectName("TileBtn")
+        self.more_btn.setText("⋯")
+        self.more_btn.setToolTip("更多：搜索 / 排序 / 标签筛选 / 备注")
+        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_btn.setFixedSize(22, 22)
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_menu = QMenu(self.more_btn)
+        self.more_menu.addAction("搜索子目录…", lambda: self.searchRequested.emit(self))
+        self.more_menu.addSeparator()
+        self.sort_menu.setTitle("排序")
+        self.more_menu.addMenu(self.sort_menu)
+        self.tag_menu.setTitle("标签筛选")
+        self.more_menu.addMenu(self.tag_menu)
+        self.more_menu.addSeparator()
+        self.more_menu.addAction("编辑备注…", self._edit_note)
+        self.more_menu.addAction("刷新（F5）", self.refresh)
+        self.more_menu.addSeparator()
+        self.more_menu.addAction("关闭此卡片", self._emit_close)
+        self.more_btn.setMenu(self.more_menu)
+
+        # 标签 / 搜索 / 排序 三个按钮只作为菜单容器，不再直接摆在头部
+        for hidden in (getattr(self, "tag_btn", None), getattr(self, "search_btn", None),
+                       getattr(self, "sort_btn", None), getattr(self, "refresh_btn", None),
+                       getattr(self, "close_btn", None)):
+            if hidden is not None:
+                hidden.hide()
+
         head.addWidget(self.path_bar, 1)
-        head.addWidget(self.tag_btn)
-        head.addWidget(self.search_btn)
-        head.addWidget(self.sort_btn)
         head.addWidget(self.view_btn)
-        head.addWidget(self.refresh_btn)
-        head.addWidget(self.close_btn)
+        head.addWidget(self.more_btn)
 
         # ---------- 筛选框 ----------
         self.filter_edit = QLineEdit(self)
@@ -389,6 +413,11 @@ class FolderTile(QFrame):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(slot)
         return btn
+
+    def _edit_note(self) -> None:
+        window = self.window()
+        if hasattr(window, "edit_note"):
+            window.edit_note(self)
 
     def set_note(self, text: str) -> None:
         text = (text or "").strip()

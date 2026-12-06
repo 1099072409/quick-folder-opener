@@ -8,6 +8,7 @@ from PySide6.QtCore import QByteArray, QDir, QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QDialog,
     QButtonGroup,
     QFileSystemModel,
@@ -235,7 +236,7 @@ class MainWindow(QMainWindow):
         self.tool_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.tool_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tool_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.tool_scroll.setFixedHeight(32)
+        self.tool_scroll.setFixedHeight(34)
         self._tool_viewport = self.tool_scroll.viewport()
         self._tool_viewport.installEventFilter(self)
         self.tool_host = QWidget()
@@ -245,7 +246,8 @@ class MainWindow(QMainWindow):
         tool_row.setSpacing(6)
         self.tool_scroll.setWidget(self.tool_host)
 
-        btn_add = self._tool_button("＋ 添加文件夹", "选择要打开的文件夹（Ctrl+T）")
+        btn_add = self._tool_button("＋  添加文件夹", "选择要打开的文件夹（Ctrl+T）")
+        btn_add.setObjectName("Primary")
         btn_add.clicked.connect(self.add_folder_dialog)
         self.groups_btn = self._tool_button("★ 常用", "固定的文件夹组合，点一下全部打开")
         self.groups_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -255,9 +257,9 @@ class MainWindow(QMainWindow):
 
         btn_backup = self._tool_button("⇅ 备份", "本地快照 + WebDAV 在线备份 / 恢复")
         btn_backup.clicked.connect(self.open_backup_dialog)
-        btn_refresh = self._tool_button("刷新", "刷新所有卡片的文件列表")
+        btn_refresh = self._tool_button("⟳", "刷新所有卡片（F5）")
         btn_refresh.clicked.connect(self.refresh_all)
-        btn_close_all = self._tool_button("✕ 全部关闭", "关闭所有已打开的文件夹")
+        btn_close_all = self._tool_button("✕", "关闭所有已打开的文件夹")
         btn_close_all.clicked.connect(self.close_all)
 
         self.btn_tile = self._tool_button("▦ 平铺", "所有文件夹同时平铺显示")
@@ -327,20 +329,28 @@ class MainWindow(QMainWindow):
         self.counter = QLabel("已打开 0 个文件夹", bar)
         self.counter.setObjectName("Counter")
 
+        def separator() -> QFrame:
+            line = QFrame(self.tool_host)
+            line.setObjectName("ToolSep")
+            line.setFixedHeight(18)
+            return line
+
         tool_row.addWidget(btn_add)
+        tool_row.addWidget(separator())
         tool_row.addWidget(self.groups_btn)
         tool_row.addWidget(btn_backup)
+        tool_row.addWidget(separator())
         tool_row.addWidget(btn_refresh)
         tool_row.addWidget(btn_close_all)
-        tool_row.addSpacing(10)
+        tool_row.addWidget(separator())
         tool_row.addWidget(self.btn_tile)
         tool_row.addWidget(self.btn_single)
-        tool_row.addSpacing(10)
+        tool_row.addWidget(separator())
         tool_row.addWidget(self.cols_btn)
         tool_row.addWidget(self.sort_btn)
+        tool_row.addStretch(1)
         tool_row.addWidget(self.settings_btn)
         tool_row.addWidget(self.shortcut_btn)
-        tool_row.addStretch(1)
 
         bar_layout.addWidget(self.tool_scroll, 1)
         bar_layout.addWidget(self.counter, 0)

@@ -114,6 +114,25 @@ QToolButton#AddTab:hover { background: #2e2e2e; color: #ffffff; }
 /* ---------- 工具栏 ---------- */
 #Toolbar { background: transparent; }
 
+QToolButton#Primary {
+    background: __ACC__;
+    border: 1px solid __ACC__;
+    border-radius: 7px;
+    padding: 5px 14px;
+    color: #1b1b1b;
+    font-weight: 600;
+}
+QToolButton#Primary:hover { background: __ACCENT2__; border-color: __ACCENT2__; }
+QToolButton#Primary:pressed { background: __ACC__; }
+QFrame#ToolSep { background: #3a3a3a; max-width: 1px; min-width: 1px; }
+QToolButton#IconBtn {
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px;
+    color: #bdbdbd;
+    background: transparent;
+}
+QToolButton#IconBtn:hover { background: #2e2e2e; color: #ffffff; }
 QToolButton#Tool {
     border: 1px solid transparent;
     border-radius: 8px;
@@ -371,6 +390,25 @@ QLabel#TabTitle { color: #14110f; font-weight: 700; }
 QFrame#TabItem[active="true"] QLabel#TabTitle { color: #ffffff; }
 QToolButton#TabClose { color: #14110f; font-weight: 700; }
 QToolButton#TabClose:hover { background: #14110f; color: #ffe066; }
+QToolButton#Primary {
+    background: __ACC__;
+    border: 1px solid __ACC__;
+    border-radius: 7px;
+    padding: 5px 14px;
+    color: #1b1b1b;
+    font-weight: 600;
+}
+QToolButton#Primary:hover { background: __ACCENT2__; border-color: __ACCENT2__; }
+QToolButton#Primary:pressed { background: __ACC__; }
+QFrame#ToolSep { background: #3a3a3a; max-width: 1px; min-width: 1px; }
+QToolButton#IconBtn {
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px;
+    color: #bdbdbd;
+    background: transparent;
+}
+QToolButton#IconBtn:hover { background: #2e2e2e; color: #ffffff; }
 QToolButton#Tool { background: #ffffff; border: 2px solid #14110f; border-radius: 6px; color: #14110f; }
 QToolButton#Tool:hover { background: #ffe066; }
 QToolButton#Tool:checked { background: #ff3b30; color: #ffffff; border-color: #14110f; }
@@ -540,6 +578,7 @@ def build_qss(
     qss = (
         qss.replace("__SEL__", selection)
         .replace("__ACC__", acc)
+        .replace("__ACCENT2__", spec.get("acc2") or acc)
         .replace("__ACCENT__", acc)
     )
     qss = qss.replace("__FONT__", str(size))
