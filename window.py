@@ -37,6 +37,8 @@ from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
 import hotkey as hotkey_mod
+import shellmenu
+from transfer_queue import TransferQueue
 import store
 import undo
 import theme
@@ -115,6 +117,8 @@ class MainWindow(QMainWindow):
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.transfer_tasks: list = []  # task_panel.TransferTask
+        self.transfer_queue = TransferQueue(self)
+        self.transfer_queue.changed.connect(self._on_queue_changed)
         self.hotkey = hotkey_mod.GlobalHotkey(self)
         self._hotkey_enabled = bool(state.get("hotkey", False))
         self.undo_stack = undo.UndoStack()
@@ -1401,6 +1405,8 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
         tools_menu.addAction("传输任务…", self.open_task_panel)
+        pause_label = "继续传输队列" if self.transfer_queue.paused else "暂停传输队列"
+        tools_menu.addAction(pause_label, self.toggle_transfer_pause)
         columns_menu = tools_menu.addMenu("显示列")
         for key, label in (("size", "大小"), ("type", "类型"), ("date", "修改时间")):
             action = columns_menu.addAction(label)
@@ -1484,6 +1490,10 @@ class MainWindow(QMainWindow):
         hotkey_action.setCheckable(True)
         hotkey_action.setChecked(self._hotkey_enabled)
         hotkey_action.triggered.connect(self._toggle_hotkey)
+        shell_action = sys_menu.addAction("资源管理器右键菜单")
+        shell_action.setCheckable(True)
+        shell_action.setChecked(shellmenu.is_installed())
+        shell_action.triggered.connect(self._toggle_shell_menu)
         sys_menu.addAction("打开配置目录", self._open_userdata)
         sys_menu.addSeparator()
         sys_menu.addAction("关于…", self.show_about)
@@ -1683,6 +1693,31 @@ class MainWindow(QMainWindow):
         del self.transfer_tasks[:-30]
         return task
 
+    def _on_queue_changed(self) -> None:
+        dialog = getattr(self, "_task_dialog", None)
+        if dialog is not None and dialog.isVisible():
+            dialog.reload()
+
+    def toggle_transfer_pause(self) -> None:
+        if self.transfer_queue.paused:
+            self.transfer_queue.resume()
+            self.status.showMessage("传输队列已继续", 2500)
+        else:
+            self.transfer_queue.pause()
+            self.status.showMessage("已暂停：正在跑的任务会做完，后面的排队等待", 3500)
+
+    def _toggle_shell_menu(self, enabled: bool) -> None:
+        ok = shellmenu.install() if enabled else shellmenu.uninstall()
+        if not ok:
+            self.status.showMessage("写入注册表失败，可能被安全软件拦截", 4000)
+            self._rebuild_settings_menu()
+            return
+        self.status.showMessage(
+            "已加入资源管理器右键菜单（文件夹上右键可见）" if enabled else "已从右键菜单移除",
+            3500,
+        )
+        self._rebuild_settings_menu()
+
     def _toggle_hotkey(self, enabled: bool) -> None:
         if enabled:
             ok = self.hotkey.register(self._summon)
@@ -1832,7 +1867,7 @@ class MainWindow(QMainWindow):
         if target is None:
             self.status.showMessage("先添加一个文件夹再搜索", 3000)
             return
-        dialog = SearchDialog(target, self)
+        dialog = SearchDialog(target, self, notes=self.notes)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.show()
         dialog.raise_()

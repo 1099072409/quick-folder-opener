@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtGui import QFont, QPalette
@@ -38,6 +39,13 @@ def main() -> int:
     window = MainWindow(state)
     install_extras(window)
     window.show()
+
+    # 资源管理器右键「用本程序打开」：--open "D://某个文件夹"
+    argv = [arg for arg in sys.argv[1:] if arg != "--open"]
+    if argv:
+        target = argv[0].strip('"')
+        if os.path.isdir(target):
+            window.add_folder(target, activate=True)
     return app.exec()
 
 

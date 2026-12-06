@@ -103,9 +103,10 @@ class _ScanWorker(QObject):
     batch = Signal(list)
     finished = Signal(int, bool)  # (扫描条目数, 是否被上限截断)
 
-    def __init__(self, root: str, keyword: str) -> None:
+    def __init__(self, root: str, keyword: str, notes: dict | None = None) -> None:
         super().__init__()
         self.root = root
+        self.notes = notes or {}
         self.spec = parse_query(keyword)
         self.keyword = keyword.lower()
         self._stop = False
@@ -137,18 +138,24 @@ class _ScanWorker(QObject):
                     if scanned > MAX_SCAN:
                         truncated = True
                         break
-                    if not matches_spec(self.spec, name, 0, 0):
-                        # 先只按名称/类型粗筛，尺寸与时间在拿到 stat 后再判
-                        if not self._name_ok(name):
-                            continue
                     full = os.path.join(current, name)
+                    # 备注命中优先：文件夹备注里有关键字也算找到
+                    note_hit = False
+                    if self.notes:
+                        note = self.notes.get(os.path.normcase(full), "")
+                        if note:
+                            note_hit = any(
+                                keyword in note.lower() for keyword in self.spec["keywords"]
+                            )
+                    if not note_hit and not self._name_ok(name):
+                        continue
                     try:
                         stat = os.stat(full)
                         size = stat.st_size
                         mtime = stat.st_mtime
                     except OSError:
                         size, mtime = 0, 0.0
-                    if not matches_spec(self.spec, name, size, mtime):
+                    if not note_hit and not matches_spec(self.spec, name, size, mtime):
                         continue
                     is_dir = os.path.isdir(full)
                     matches.append((name, current, size, mtime, is_dir))
@@ -171,9 +178,10 @@ class _ScanWorker(QObject):
 class SearchDialog(QDialog):
     """搜索窗口：输入即搜，双击结果跳到所在目录。"""
 
-    def __init__(self, tile, parent=None) -> None:
+    def __init__(self, tile, parent=None, notes: dict | None = None) -> None:
         super().__init__(parent)
         self.tile = tile
+        self.notes = notes or {}
         self.root = tile.current_path
         self._thread: QThread | None = None
         self._worker: _ScanWorker | None = None
@@ -237,7 +245,7 @@ class SearchDialog(QDialog):
         self.info.setText(f"搜索中…　范围：{self.root}")
 
         self._thread = QThread(self)
-        self._worker = _ScanWorker(self.root, keyword)
+        self._worker = _ScanWorker(self.root, keyword, self.notes)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.batch.connect(self._append)

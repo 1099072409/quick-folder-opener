@@ -186,8 +186,37 @@ class PaneDropFilter(QObject):
         action: Qt.DropAction,
         clear_clipboard: bool = False,
     ) -> bool:
+        move = action == Qt.DropAction.MoveAction
+        verb = "移动" if move else "复制"
+        queue = getattr(self.window, "transfer_queue", None)
+        if queue is not None:
+            job = queue.submit(
+                f"{verb} {len(paths)} 项",
+                target,
+                len(paths),
+                lambda j: self._launch_transfer(j, paths, target, action, clear_clipboard),
+            )
+            position = queue.pending
+            tail = f"，前面还有 {position} 个任务" if position else ""
+            self.window.status.showMessage(f"已加入传输队列：{job.label}{tail}", 3500)
+            self._queue_job = job
+            return True
+        return self._launch_transfer(None, paths, target, action, clear_clipboard)
+
+    def _launch_transfer(
+        self,
+        job,
+        paths: list[str],
+        target: str,
+        action: Qt.DropAction,
+        clear_clipboard: bool = False,
+    ) -> bool:
         if self._busy():
             self.window.status.showMessage("上一个文件操作还在进行中，请稍候…", 3000)
+            if job is not None:
+                queue = getattr(self.window, "transfer_queue", None)
+                if queue is not None:
+                    queue.finish(job)
             return False
         move = action == Qt.DropAction.MoveAction
         verb = "移动" if move else "复制"
@@ -218,7 +247,7 @@ class PaneDropFilter(QObject):
         worker.progress.connect(self._on_progress)
         worker.done.connect(
             lambda result: self._finish(
-                result, worker, target, move, clear_clipboard
+                result, worker, target, move, clear_clipboard, job
             )
         )
         self._worker = worker
@@ -238,6 +267,7 @@ class PaneDropFilter(QObject):
         target: str,
         move: bool,
         clear_clipboard: bool = False,
+        job=None,
     ) -> None:
         self._worker = None
         if self._progress is not None:
@@ -248,6 +278,9 @@ class PaneDropFilter(QObject):
             self._progress.close()
             self._progress.deleteLater()
             self._progress = None
+        queue = getattr(self.window, "transfer_queue", None)
+        if queue is not None and job is not None:
+            queue.finish(job)
         worker.quit()
         worker.wait(500)
         worker.deleteLater()
@@ -266,6 +299,9 @@ class PaneDropFilter(QObject):
         if new_paths:
             QTimer.singleShot(450, lambda: self._select(new_paths))
 
+        queue = getattr(self.window, "transfer_queue", None)
+        if queue is not None and job is not None:
+            queue.finish(job)
         task = getattr(self, "_task", None)
         if task is not None:
             task.done = task.total
