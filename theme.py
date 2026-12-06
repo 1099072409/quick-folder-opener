@@ -146,6 +146,14 @@ QFrame#FolderTile[active="true"] {
 
 QLabel#TileTitle { color: #f1f1f1; font-weight: 600; }
 QLabel#TilePath { color: #868686; font-size: 9pt; }
+QLabel#TileNote {
+    color: #b9a98d;
+    background: rgba(255, 210, 140, 0.10);
+    border: 1px solid rgba(255, 210, 140, 0.22);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 9pt;
+}
 QLabel#TileEmpty { color: #6d6d6d; }
 
 QToolButton#TileBtn {

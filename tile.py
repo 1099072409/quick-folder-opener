@@ -343,7 +343,12 @@ class FolderTile(QFrame):
         self.status_label = QLabel("0 项", self)
         self.status_label.setObjectName("TileStatus")
 
+        self.note_label = QLabel("", self)
+        self.note_label.setObjectName("TileNote")
+        self.note_label.setVisible(False)
+
         root.addWidget(header)
+        root.addWidget(self.note_label)
         root.addWidget(self.filter_edit)
         root.addWidget(self._stack_host, 1)
         root.addWidget(self.status_label)
@@ -379,6 +384,24 @@ class FolderTile(QFrame):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(slot)
         return btn
+
+    def set_note(self, text: str) -> None:
+        text = (text or "").strip()
+        self._note = text
+        if not text:
+            self.note_label.setVisible(False)
+            self.note_label.setText("")
+            return
+        metrics = self.note_label.fontMetrics()
+        elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(120, self.width() - 40))
+        self.note_label.setText("📝 " + elided)
+        self.note_label.setToolTip(text)
+        self.note_label.setVisible(True)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if getattr(self, "_note", ""):
+            self.set_note(self._note)
 
     def _emit_close(self) -> None:
         self.closeRequested.emit(self)
@@ -424,6 +447,11 @@ class FolderTile(QFrame):
         self._size_timer.start()
 
     # ------------------------------------------------------------------ 视图
+    def set_visible_columns(self, columns: dict) -> None:
+        """columns: {"size": bool, "type": bool, "date": bool}"""
+        self.columns = dict(columns)
+        self._apply_view_mode()
+
     def _apply_view_mode(self) -> None:
         details = self.view_mode == "details"
         grid = self.view_mode == "grid"
@@ -436,9 +464,10 @@ class FolderTile(QFrame):
             self._update_empty_hint()
             return
         self._header.setVisible(details)
-        for column in (1, 3):
-            self.view.setColumnHidden(column, not details)
-        self.view.setColumnHidden(2, True)  # 类型列在窄卡片里太挤，默认隐藏
+        columns = getattr(self, "columns", {"size": True, "type": False, "date": True})
+        self.view.setColumnHidden(1, not (details and columns.get("size", True)))
+        self.view.setColumnHidden(2, not (details and columns.get("type", False)))
+        self.view.setColumnHidden(3, not (details and columns.get("date", True)))
         self.view_btn.setIcon(icons.details_icon() if details else icons.list_icon())
         self.view_btn.setToolTip(
             "当前：详情视图（点击切列表）" if details else "当前：列表视图（点击切详情）"

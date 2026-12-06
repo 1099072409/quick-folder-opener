@@ -115,6 +115,16 @@ class MainWindow(QMainWindow):
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.transfer_tasks: list = []  # task_panel.TransferTask
         self.undo_stack = undo.UndoStack()
+        self.notes: dict[str, str] = {
+            k: v for k, v in (state.get("notes") or {}).items() if isinstance(v, str)
+        }
+        self.columns: dict[str, bool] = {
+            "size": True, "type": False, "date": True,
+            **{k: bool(v) for k, v in (state.get("columns") or {}).items() if k in ("size", "type", "date")},
+        }
+        self.scenes: list[dict] = [
+            scene for scene in (state.get("scenes") or []) if isinstance(scene, dict)
+        ]
         self.tags: dict[str, dict] = {
             k: v for k, v in (state.get("tags") or {}).items() if isinstance(v, dict)
         }
@@ -584,6 +594,8 @@ class MainWindow(QMainWindow):
         self._last_layout_key = None
         self._schedule_reflow()
         self._apply_tile_skin(tile)  # 新卡片也要吃到形态描边/行高
+        self._apply_notes(tile)
+        tile.set_visible_columns(self.columns)
         QTimer.singleShot(700, lambda t=tile: self._restore_scroll(t))
         self._schedule_save()
         if same_count:
@@ -1386,6 +1398,24 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
         tools_menu.addAction("传输任务…", self.open_task_panel)
+        columns_menu = tools_menu.addMenu("显示列")
+        for key, label in (("size", "大小"), ("type", "类型"), ("date", "修改时间")):
+            action = columns_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self.columns.get(key, False))
+            action.triggered.connect(lambda checked, k=key: self.set_column_visible(k, checked))
+        scene_menu = menu.addMenu("场景")
+        scene_menu.addAction("保存当前场景…", self.save_scene)
+        if self.scenes:
+            scene_menu.addSeparator()
+            for index, scene in enumerate(self.scenes):
+                action = scene_menu.addAction(scene.get("name", f"场景 {index + 1}"))
+                action.triggered.connect(lambda _c=False, i=index: self.load_scene(i))
+            scene_menu.addSeparator()
+            remove_menu = scene_menu.addMenu("删除场景")
+            for index, scene in enumerate(self.scenes):
+                action = remove_menu.addAction(scene.get("name", f"场景 {index + 1}"))
+                action.triggered.connect(lambda _c=False, i=index: self.delete_scene(i))
         tools_menu.addAction("计算校验值…", self.open_checksum_for_selection)
         tools_menu.addAction("批量处理图片…", self.open_image_batch_for_selection)
         tools_menu.addSeparator()
@@ -1450,6 +1480,89 @@ class MainWindow(QMainWindow):
         sys_menu.addAction("打开配置目录", self._open_userdata)
         sys_menu.addSeparator()
         sys_menu.addAction("关于…", self.show_about)
+
+    def edit_note(self, tile=None) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        target = tile or self._active_tile()
+        if target is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        key = os.path.normcase(target.root_path)
+        current = self.notes.get(key, "")
+        text, ok = QInputDialog.getMultiLineText(
+            self, "文件夹备注", f"{target.root_path}\n\n写一行备注（留空＝删除）：", current
+        )
+        if not ok:
+            return
+        text = text.strip()
+        if text:
+            self.notes[key] = text
+        else:
+            self.notes.pop(key, None)
+        target.set_note(text)
+        self._schedule_save()
+        self.status.showMessage("备注已更新" if text else "备注已删除", 2500)
+
+    def _apply_notes(self, tile) -> None:
+        tile.set_note(self.notes.get(os.path.normcase(tile.root_path), ""))
+
+    # ---------- 列 ----------
+    def set_column_visible(self, column: str, visible: bool) -> None:
+        self.columns[column] = bool(visible)
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                tile.set_visible_columns(self.columns)
+        self._schedule_save()
+
+    # ---------- 场景 ----------
+    def save_scene(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        if not self.workspaces:
+            self.status.showMessage("当前没有打开任何组", 2500)
+            return
+        name, ok = QInputDialog.getText(self, "保存场景", "场景名称：", text=f"场景 {len(self.scenes) + 1}")
+        if not ok or not name.strip():
+            return
+        groups = [
+            {"name": ws.name, "folders": [tile.root_path for tile in ws.tiles]}
+            for ws in self.workspaces
+        ]
+        self.scenes = [scene for scene in self.scenes if scene.get("name") != name.strip()]
+        self.scenes.append({"name": name.strip(), "groups": groups, "active": max(0, self._ws_index)})
+        self._schedule_save()
+        self.status.showMessage(f"已保存场景：{name.strip()}", 3000)
+
+    def load_scene(self, index: int) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        if not (0 <= index < len(self.scenes)):
+            return
+        scene = self.scenes[index]
+        if self.workspaces:
+            confirm = QMessageBox.question(
+                self,
+                "载入场景",
+                f"载入「{scene.get('name')}」会关闭当前所有组，继续？",
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+            self.close_all()
+        for group in scene.get("groups", []):
+            folders = [p for p in group.get("folders", []) if isinstance(p, str) and os.path.isdir(p)]
+            if folders:
+                self.open_paths_as_new_group(group.get("name") or "组", folders)
+        active = int(scene.get("active", 0) or 0)
+        if 0 <= active < len(self.workspaces):
+            self._jump_to(active)
+        self.status.showMessage(f"已载入场景：{scene.get('name')}", 3000)
+
+    def delete_scene(self, index: int) -> None:
+        if 0 <= index < len(self.scenes):
+            name = self.scenes.pop(index).get("name", "")
+            self._schedule_save()
+            self.status.showMessage(f"已删除场景：{name}", 2500)
 
     def set_tag(self, paths: list[str], color: str | None = None, star: bool | None = None) -> None:
         """给文件打标签 / 星标；color 传空串表示清除颜色。"""
@@ -1894,6 +2007,9 @@ class MainWindow(QMainWindow):
                 "tabs": all_tabs,
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
+                "notes": dict(self.notes),
+                "columns": dict(self.columns),
+                "scenes": list(self.scenes),
                 "tags": dict(self.tags),
                 "favorites": list(self.favorites),
                 "recent_paths": list(self._recent_paths[:60]),
