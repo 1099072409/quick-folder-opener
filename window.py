@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self.mode = state.get("mode", "tile")
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
+        self.transfer_tasks: list = []  # task_panel.TransferTask
         self.undo_stack = undo.UndoStack()
         self.tags: dict[str, dict] = {
             k: v for k, v in (state.get("tags") or {}).items() if isinstance(v, dict)
@@ -1384,6 +1385,9 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
+        tools_menu.addAction("传输任务…", self.open_task_panel)
+        tools_menu.addAction("计算校验值…", self.open_checksum_for_selection)
+        tools_menu.addAction("批量处理图片…", self.open_image_batch_for_selection)
         tools_menu.addSeparator()
         sync_action = tools_menu.addAction("双栏同步滚动")
         sync_action.setCheckable(True)
@@ -1550,6 +1554,46 @@ class MainWindow(QMainWindow):
                 widget.style().polish(widget)
                 widget.update()
         self.update()
+
+    def register_transfer(self, label: str, target: str, total: int, cancel=None):
+        from task_panel import TransferTask
+
+        task = TransferTask(label=label, target=target, total=max(1, total), cancel=cancel)
+        self.transfer_tasks.append(task)
+        del self.transfer_tasks[:-30]
+        return task
+
+    def open_task_panel(self) -> None:
+        from task_panel import TaskListDialog
+
+        dialog = getattr(self, "_task_dialog", None)
+        if dialog is None or not dialog.isVisible():
+            dialog = TaskListDialog(self, self)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+            self._task_dialog = dialog
+        dialog.reload()
+        dialog.show()
+        dialog.raise_()
+
+    def open_checksum_for_selection(self) -> None:
+        from checksum_dialog import ChecksumDialog
+
+        tile = self._active_tile()
+        paths = tile.selected_paths() if tile else []
+        if not paths:
+            self.status.showMessage("先选中文件再计算校验值", 2500)
+            return
+        ChecksumDialog(paths, self).exec()
+
+    def open_image_batch_for_selection(self) -> None:
+        from image_batch import ImageBatchDialog
+
+        tile = self._active_tile()
+        paths = tile.selected_paths() if tile else []
+        if not paths:
+            self.status.showMessage("先选中图片再批量处理", 2500)
+            return
+        ImageBatchDialog(paths, self).exec()
 
     def open_compare_dialog(self) -> None:
         from compare_dialog import CompareDialog

@@ -695,6 +695,16 @@ class FolderTile(QFrame):
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
 
+    def _checksum(self, paths: list[str]) -> None:
+        from checksum_dialog import ChecksumDialog
+
+        ChecksumDialog(paths, self.window()).exec()
+
+    def _image_batch(self, paths: list[str]) -> None:
+        from image_batch import ImageBatchDialog
+
+        ImageBatchDialog(paths, self.window()).exec()
+
     def _apply_tag(self, paths: list[str], color=None, star=None) -> None:
         window = self.window()
         if hasattr(window, "set_tag"):
@@ -801,6 +811,13 @@ class FolderTile(QFrame):
                 rename_action = QAction(f"批量重命名 {len(paths)} 项…", menu)
                 rename_action.triggered.connect(lambda: self._batch_rename(paths))
                 menu.addAction(rename_action)
+            checksum_action = QAction("计算校验值（SHA256）…", menu)
+            checksum_action.triggered.connect(lambda: self._checksum(paths))
+            menu.addAction(checksum_action)
+            if any(__import__("image_batch").is_image(p) for p in paths):
+                image_action = QAction("批量处理图片…", menu)
+                image_action.triggered.connect(lambda: self._image_batch(paths))
+                menu.addAction(image_action)
             if not is_dir:
                 openas_action = QAction("打开方式…", menu)
                 openas_action.triggered.connect(lambda: self._open_with(first))

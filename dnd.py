@@ -169,6 +169,10 @@ class PaneDropFilter(QObject):
 
     # ------------------------------------------------------------------ 传输
     def _on_progress(self, done: int, total: int) -> None:
+        task = getattr(self, "_task", None)
+        if task is not None:
+            task.done = done
+            task.total = max(1, total)
         if self._progress is None:
             return
         self._progress.setMaximum(max(1, total))
@@ -205,6 +209,12 @@ class PaneDropFilter(QObject):
         self._progress.show()
 
         worker = _TransferWorker(paths, target, move, self.window)
+        self._task = None
+        register = getattr(self.window, "register_transfer", None)
+        if callable(register):
+            self._task = register(
+                f"{verb} {len(paths)} 项", target, len(paths), cancel=worker.cancel
+            )
         worker.progress.connect(self._on_progress)
         worker.done.connect(
             lambda result: self._finish(
@@ -256,6 +266,12 @@ class PaneDropFilter(QObject):
         if new_paths:
             QTimer.singleShot(450, lambda: self._select(new_paths))
 
+        task = getattr(self, "_task", None)
+        if task is not None:
+            task.done = task.total
+            task.status = "已取消" if result.get("cancelled") else (
+                "完成（有错误）" if result.get("errors") else "完成"
+            )
         count = result.get("copied", 0) + result.get("moved", 0)
         if (
             clear_clipboard
