@@ -123,6 +123,7 @@ def paste_paths(
     directory: str,
     cut: bool = False,
     should_cancel=None,
+    on_item=None,
 ) -> dict:
     """把剪贴板里的项目复制/移动到目标目录，返回计数与旧→新映射。"""
     result = {"copied": 0, "moved": 0, "errors": [], "mapping": {}, "cancelled": False}
@@ -135,7 +136,12 @@ def paste_paths(
             raise TransferCancelled()
         return shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
 
-    for source in paths:
+    for index, source in enumerate(paths):
+        if on_item:
+            try:
+                on_item(index, len(paths))
+            except Exception:  # noqa: BLE001
+                pass
         if cancelled():
             result["cancelled"] = True
             break

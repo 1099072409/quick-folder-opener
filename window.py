@@ -112,6 +112,9 @@ class MainWindow(QMainWindow):
         self.mode = state.get("mode", "tile")
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
+        self.sync_scroll = bool(state.get("sync_scroll", False))
+        self._scroll_memory: dict[str, int] = dict(state.get("scroll_positions") or {})
+        self._syncing_scroll = False
         self.sort_key = state.get("sort_key", "name")
         self.sort_desc = bool(state.get("sort_desc", False))
         self.default_view_mode = state.get("view_mode", "list")
@@ -481,6 +484,9 @@ class MainWindow(QMainWindow):
         tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
         tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
         tile.searchRequested.connect(self.open_search_dialog)
+        tile.view.verticalScrollBar().valueChanged.connect(
+            lambda _value, t=tile: self._on_tile_scrolled(t)
+        )
 
     def open_folders_as_new_group(self, paths: list[str]) -> Workspace | None:
         return self.open_paths_as_new_group(self._next_group_name(), paths)
@@ -570,6 +576,7 @@ class MainWindow(QMainWindow):
         self._last_layout_key = None
         self._schedule_reflow()
         self._apply_tile_skin(tile)  # 新卡片也要吃到形态描边/行高
+        QTimer.singleShot(700, lambda t=tile: self._restore_scroll(t))
         self._schedule_save()
         if same_count:
             self.status.showMessage(
@@ -829,6 +836,35 @@ class MainWindow(QMainWindow):
             self._schedule_reflow()
         # 故意不自动滚动：点哪张卡片就停在哪，不把整张卡片"拽"进视口
         self._schedule_save()
+
+    def _on_tile_scrolled(self, tile) -> None:
+        value = tile.view.verticalScrollBar().value()
+        self._scroll_memory[os.path.normcase(tile.current_path)] = value
+        if not self.sync_scroll or self._syncing_scroll:
+            return
+        self._syncing_scroll = True
+        try:
+            for other in self.tiles:
+                if other is tile:
+                    continue
+                bar = other.view.verticalScrollBar()
+                bar.setValue(min(value, bar.maximum()))
+        finally:
+            self._syncing_scroll = False
+
+    def _restore_scroll(self, tile) -> None:
+        value = self._scroll_memory.get(os.path.normcase(tile.current_path), 0)
+        if value:
+            bar = tile.view.verticalScrollBar()
+            bar.setValue(min(value, bar.maximum()))
+
+    def _set_sync_scroll(self, enabled: bool) -> None:
+        self.sync_scroll = bool(enabled)
+        self._schedule_save()
+        self.status.showMessage(
+            "已开启：滚动任意一张卡片，其它卡片跟着走" if enabled else "已关闭同步滚动",
+            3000,
+        )
 
     def _on_tab_order_changed(self) -> None:
         """标签被拖动后，按标签顺序重排组，并保持当前组不变。"""
@@ -1328,6 +1364,10 @@ class MainWindow(QMainWindow):
             action.setChecked(size == current_size)
             action.triggered.connect(lambda _checked=False, s=size: self._set_font_size(s))
         menu.addSeparator()
+        sync_action = menu.addAction("双栏同步滚动")
+        sync_action.setCheckable(True)
+        sync_action.setChecked(self.sync_scroll)
+        sync_action.triggered.connect(self._set_sync_scroll)
         menu.addAction("打开配置目录", self._open_userdata)
         menu.addAction("备份与恢复…", self.open_backup_dialog)
 
@@ -1580,6 +1620,8 @@ class MainWindow(QMainWindow):
                 "tabs": all_tabs,
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
+                "sync_scroll": self.sync_scroll,
+                "scroll_positions": dict(list(self._scroll_memory.items())[-300:]),
                 "sort_key": self.sort_key,
                 "sort_desc": self.sort_desc,
                 "view_mode": self.default_view_mode,

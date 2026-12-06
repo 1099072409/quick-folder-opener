@@ -25,6 +25,7 @@ import fileops
 
 class _TransferWorker(QThread):
     done = Signal(object)
+    progress = Signal(int, int)  # (已完成项数, 总项数)
 
     def __init__(self, paths: list[str], target: str, move: bool, parent=None) -> None:
         super().__init__(parent)
@@ -43,6 +44,7 @@ class _TransferWorker(QThread):
                 self.target,
                 cut=self.move,
                 should_cancel=self._cancel_event.is_set,
+                on_item=lambda done, total: self.progress.emit(done, total),
             )
         except Exception as exc:  # noqa: BLE001
             result = {
@@ -165,6 +167,13 @@ class PaneDropFilter(QObject):
         self.window.status.showMessage(f"已新建组并打开 {len(paths)} 个文件夹", 3000)
 
     # ------------------------------------------------------------------ 传输
+    def _on_progress(self, done: int, total: int) -> None:
+        if self._progress is None:
+            return
+        self._progress.setMaximum(max(1, total))
+        self._progress.setValue(done)
+        self._progress.setLabelText(f"已处理 {done}/{total} 项…")
+
     def _start_transfer(
         self,
         paths: list[str],
@@ -182,9 +191,10 @@ class PaneDropFilter(QObject):
             f"正在{verb} {len(paths)} 项到「{name}」…",
             "取消",
             0,
-            0,
+            len(paths),
             self.window,
         )
+        self._progress.setValue(0)
         self._progress.setWindowTitle("文件操作")
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(250)
@@ -194,6 +204,7 @@ class PaneDropFilter(QObject):
         self._progress.show()
 
         worker = _TransferWorker(paths, target, move, self.window)
+        worker.progress.connect(self._on_progress)
         worker.done.connect(
             lambda result: self._finish(
                 result, worker, target, move, clear_clipboard
