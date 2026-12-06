@@ -9,7 +9,8 @@ from PySide6.QtCore import QThread, Signal
 
 
 class SizeWorker(QThread):
-    done = Signal(int, int, bool)  # (文件数, 字节数, 是否超时截断)
+    # 用 object 而不是 int：超过 2GB 的目录会超出 32 位 int 的 Signal 限制
+    done = Signal(object, object, bool)  # (文件数, 字节数, 是否超时截断)
 
     def __init__(self, path: str, budget: float = 8.0, parent=None) -> None:
         super().__init__(parent)

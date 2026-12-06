@@ -395,8 +395,6 @@ class MainWindow(QMainWindow):
         sc("Ctrl+R", self.refresh_active)
         sc("Ctrl+Shift+R", self.refresh_all)
         sc("Ctrl+Shift+F", lambda: self.open_search_dialog(None))
-        sc("Ctrl+Z", self.undo_last)
-        sc("Ctrl+D", self.favorite_active_path)
         sc("Ctrl+Shift+W", self.close_all)
         sc("Ctrl+Tab", self.next_tab)
         sc("Ctrl+Shift+Tab", self.prev_tab)
@@ -1216,6 +1214,14 @@ class MainWindow(QMainWindow):
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         if key == Qt.Key.Key_Backspace and not ctrl and not shift:
             self._active_call("go_back")
+            event.accept()
+            return
+        if ctrl and key == Qt.Key.Key_D and not shift:
+            self.favorite_active_path()
+            event.accept()
+            return
+        if ctrl and key == Qt.Key.Key_Z and not shift:
+            self.undo_last()
             event.accept()
             return
         if ctrl and shift and key == Qt.Key.Key_V:
