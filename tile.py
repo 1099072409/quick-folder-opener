@@ -910,6 +910,11 @@ class FolderTile(QFrame):
         ok = filetools.unmount_iso(path)
         self.notice.emit("已卸载 ISO" if ok else "卸载失败")
 
+    def _diff(self, paths: list[str]) -> None:
+        from diff_dialog import DiffDialog
+
+        DiffDialog(paths[0], paths[1], self.window()).exec()
+
     def _checksum(self, paths: list[str]) -> None:
         from checksum_dialog import ChecksumDialog
 
@@ -1030,6 +1035,13 @@ class FolderTile(QFrame):
                 viewer_action = QAction("用内置查看器打开", menu)
                 viewer_action.triggered.connect(lambda: self.open_viewer(first))
                 menu.addAction(viewer_action)
+            if len(paths) == 2 and all(
+                os.path.splitext(p)[1].lower() in (".txt", ".md", ".py", ".json", ".csv", ".log", ".ini", ".xml", ".yml", ".yaml", ".html", ".css", ".js", ".sql")
+                for p in paths
+            ):
+                diff_action = QAction("比较文本差异…", menu)
+                diff_action.triggered.connect(lambda: self._diff(paths))
+                menu.addAction(diff_action)
             tools_sub = menu.addMenu("更多操作")
             shortcut_action = QAction("创建快捷方式（.lnk）", tools_sub)
             shortcut_action.triggered.connect(lambda: self._create_shortcut(paths))

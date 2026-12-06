@@ -11,6 +11,8 @@ import time
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCompleter,
+    QPushButton,
     QCheckBox,
     QDialog,
     QHBoxLayout,
@@ -25,6 +27,25 @@ from PySide6.QtWidgets import (
 MAX_RESULTS = 5000
 
 _SIZE_UNITS = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}
+
+
+def find_es() -> str:
+    """找 Everything 的命令行工具 es.exe。"""
+    import shutil
+
+    for name in ("es.exe", "es"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for base in (
+        r"C://Program Files//Everything",
+        r"C://Program Files (x86)//Everything",
+        os.path.expanduser(r"~\AppData\Local\Everything"),
+    ):
+        candidate = os.path.join(base, "es.exe")
+        if os.path.exists(candidate):
+            return candidate
+    return ""
 
 
 def parse_query(text: str) -> dict:
@@ -201,10 +222,12 @@ class _ScanWorker(QObject):
 class SearchDialog(QDialog):
     """搜索窗口：输入即搜，双击结果跳到所在目录。"""
 
-    def __init__(self, tile, parent=None, notes: dict | None = None) -> None:
+    def __init__(self, tile, parent=None, notes: dict | None = None, history=None) -> None:
         super().__init__(parent)
         self.tile = tile
         self.notes = notes or {}
+        self.history = list(history or [])
+        self._history_cb = None
         self.root = tile.current_path
         self._thread: QThread | None = None
         self._worker: _ScanWorker | None = None
@@ -226,8 +249,18 @@ class SearchDialog(QDialog):
         )
         self.input.setClearButtonEnabled(True)
         self.input.returnPressed.connect(self.start_search)
+        if self.history:
+            completer = QCompleter(self.history, self)
+            completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+            completer.setFilterMode(Qt.MatchFlag.MatchContains)
+            self.input.setCompleter(completer)
         self.input.textChanged.connect(self._on_text_changed)
         top.addWidget(self.input, 1)
+        self.everything_btn = QPushButton("全盘搜（Everything）", self)
+        self.everything_btn.setToolTip("调用 Everything 的 es.exe，瞬间搜全盘；未安装时不可用")
+        self.everything_btn.setEnabled(bool(find_es()))
+        self.everything_btn.clicked.connect(self.search_everything)
+        top.addWidget(self.everything_btn)
         layout.addLayout(top)
 
         self.content_check = QCheckBox("同时搜索文件内容（txt/docx/xlsx/pdf，较慢）", self)
@@ -259,6 +292,46 @@ class SearchDialog(QDialog):
     def _on_text_changed(self, _text: str) -> None:
         self.timer.start()
 
+    def search_everything(self) -> None:
+        import subprocess
+
+        exe = find_es()
+        keyword = self.input.text().strip()
+        if not exe or not keyword:
+            return
+        try:
+            result = subprocess.run(
+                [exe, "-n", "300", keyword],
+                capture_output=True,
+                timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            lines = result.stdout.decode("mbcs", "replace").splitlines()
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.info.setText(f"Everything 调用失败：{exc}")
+            return
+        rows = []
+        for line in lines:
+            path = line.strip()
+            if not path or not os.path.exists(path):
+                continue
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            rows.append(
+                (
+                    os.path.basename(path),
+                    os.path.dirname(path),
+                    stat.st_size,
+                    stat.st_mtime,
+                    os.path.isdir(path),
+                )
+            )
+        self.table.setRowCount(0)
+        self._append(rows)
+        self.info.setText(f"Everything 返回 {len(rows)} 项（全盘）")
+
     def start_search(self) -> None:
         keyword = self.input.text().strip()
         self.stop_scan()
@@ -268,6 +341,8 @@ class SearchDialog(QDialog):
             self.info.setText("范围：" + self.root)
             return
         self._started_at = time.time()
+        if self._history_cb is not None:
+            self._history_cb(keyword)
         self.info.setText(f"搜索中…　范围：{self.root}")
 
         self._thread = QThread(self)

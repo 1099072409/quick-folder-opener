@@ -118,6 +118,8 @@ class MainWindow(QMainWindow):
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.transfer_tasks: list = []  # task_panel.TransferTask
+        self.search_history: list[str] = list(state.get("search_history") or [])
+        self.auto_tags: list[dict] = list(state.get("auto_tags") or [])
         self.column_widths: dict[str, list[int]] = {
             k: v for k, v in (state.get("column_widths") or {}).items() if isinstance(v, list)
         }
@@ -1510,6 +1512,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
         tools_menu.addAction("终端面板…", self.open_terminal_panel)
         tools_menu.addAction("标签视图…", self.open_tag_view)
+        tools_menu.addAction("自动打标规则…", self.open_auto_tag_dialog)
         tools_menu.addAction("版本历史…", self.open_versions_dialog)
         tools_menu.addAction("按规则整理当前文件夹…", self.open_organize_dialog)
         tools_menu.addAction("计划同步…", self.open_schedule_dialog)
@@ -1896,6 +1899,54 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.raise_()
 
+    def apply_auto_tags(self, tile, rules: list[dict]) -> int:
+        """按规则给当前目录的文件打色标，返回命中数量。"""
+        if tile is None or not rules:
+            return 0
+        import tagging
+
+        try:
+            names = os.listdir(tile.current_path)
+        except OSError:
+            return 0
+        hits = 0
+        for name in names:
+            path = os.path.join(tile.current_path, name)
+            if not os.path.isfile(path):
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            for rule in rules:
+                pattern = str(rule.get("ext", "")).lower().strip()
+                color = rule.get("color")
+                if not pattern or not color:
+                    continue
+                if pattern == ext or pattern == "*":
+                    key = tagging.norm(path)
+                    spec = dict(self.tags.get(key, {}))
+                    spec["c"] = color
+                    self.tags[key] = spec
+                    hits += 1
+                    break
+        if hits:
+            for workspace in self.workspaces:
+                for t in workspace.tiles:
+                    try:
+                        t.view.viewport().update()
+                    except RuntimeError:
+                        continue
+            self._schedule_save()
+        return hits
+
+    def open_auto_tag_dialog(self) -> None:
+        from auto_tag_dialog import AutoTagDialog
+
+        dialog = AutoTagDialog(self.auto_tags, self)
+        if dialog.exec() == AutoTagDialog.DialogCode.Accepted:
+            self.auto_tags = dialog.rules()
+            tile = self._active_tile()
+            hits = self.apply_auto_tags(tile, self.auto_tags)
+            self.status.showMessage(f"规则已保存，本次给 {hits} 个文件打了标", 3500)
+
     def open_tag_view(self) -> None:
         from tagview import TagViewDialog
 
@@ -2023,6 +2074,15 @@ class MainWindow(QMainWindow):
                 except (RuntimeError, AttributeError):
                     continue
 
+    def _remember_search(self, keyword: str) -> None:
+        keyword = keyword.strip()
+        if not keyword:
+            return
+        self.search_history = [k for k in self.search_history if k != keyword]
+        self.search_history.insert(0, keyword)
+        del self.search_history[30:]
+        self._schedule_save()
+
     def _add_to_jump_list(self, path: str) -> None:
         try:
             import ctypes
@@ -2048,7 +2108,8 @@ class MainWindow(QMainWindow):
         if target is None:
             self.status.showMessage("先添加一个文件夹再搜索", 3000)
             return
-        dialog = SearchDialog(target, self, notes=self.notes)
+        dialog = SearchDialog(target, self, notes=self.notes, history=self.search_history)
+        dialog._history_cb = self._remember_search
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.show()
         dialog.raise_()
@@ -2256,6 +2317,8 @@ class MainWindow(QMainWindow):
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
                 "hotkey": bool(self._hotkey_enabled),
+                "search_history": list(self.search_history[:30]),
+                "auto_tags": list(self.auto_tags),
                 "column_widths": dict(list(self.column_widths.items())[-200:]),
                 "thumb_size": self.thumb_size,
                 "density": self.density,

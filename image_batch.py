@@ -32,7 +32,8 @@ class ConvertWorker(QThread):
     progress = Signal(int, int)
     done = Signal(int, int, list)  # (成功, 失败, 错误列表)
 
-    def __init__(self, paths, out_dir, target_ext, max_side, quality, overwrite, parent=None):
+    def __init__(self, paths, out_dir, target_ext, max_side, quality, overwrite,
+                 watermark="", parent=None):
         super().__init__(parent)
         self.paths = paths
         self.out_dir = out_dir
@@ -40,6 +41,7 @@ class ConvertWorker(QThread):
         self.max_side = max_side
         self.quality = quality
         self.overwrite = overwrite
+        self.watermark = watermark
         self._stop = False
 
     def stop(self) -> None:
@@ -72,6 +74,24 @@ class ConvertWorker(QThread):
                     if not self.overwrite and os.path.exists(target) and os.path.abspath(target) != os.path.abspath(path):
                         stem = f"{stem}_1"
                         target = os.path.join(self.out_dir, stem + ext)
+                    if self.watermark:
+                        from PIL import ImageDraw, ImageFont
+
+                        draw = ImageDraw.Draw(image)
+                        try:
+                            font = ImageFont.truetype("msyh.ttc", max(14, image.width // 40))
+                        except OSError:
+                            font = ImageFont.load_default()
+                        text = self.watermark
+                        box = draw.textbbox((0, 0), text, font=font)
+                        tw, th = box[2] - box[0], box[3] - box[1]
+                        pad = max(8, image.width // 80)
+                        draw.text(
+                            (image.width - tw - pad, image.height - th - pad * 2),
+                            text,
+                            font=font,
+                            fill=(255, 255, 255, 170),
+                        )
                     save_args = {}
                     if ext in (".jpg", ".jpeg", ".webp"):
                         save_args["quality"] = self.quality
@@ -138,6 +158,13 @@ class ImageBatchDialog(QDialog):
         self.overwrite = QCheckBox("允许覆盖同名文件（默认自动改名）", self)
         layout.addWidget(self.overwrite)
 
+        mark_row = QHBoxLayout()
+        mark_row.addWidget(QLabel("水印文字", self))
+        self.watermark_edit = QLineEdit(self)
+        self.watermark_edit.setPlaceholderText("留空＝不加水印，显示在右下角")
+        mark_row.addWidget(self.watermark_edit, 1)
+        layout.addLayout(mark_row)
+
         self.info = QLabel("", self)
         self.info.setObjectName("Hint")
         layout.addWidget(self.info)
@@ -181,6 +208,7 @@ class ImageBatchDialog(QDialog):
             self.size_spin.value(),
             self.quality_spin.value(),
             self.overwrite.isChecked(),
+            self.watermark_edit.text().strip(),
             self,
         )
         self.worker.progress.connect(lambda done, total: self.info.setText(f"处理中… {done}/{total}"))
