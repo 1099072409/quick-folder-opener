@@ -37,6 +37,7 @@ from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
 import store
+import undo
 import theme
 from store import save_state
 from tabs import TabItem, TabStrip
@@ -112,6 +113,9 @@ class MainWindow(QMainWindow):
         self.mode = state.get("mode", "tile")
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
+        self.undo_stack = undo.UndoStack()
+        self.favorites = [p for p in (state.get("favorites") or []) if isinstance(p, str)]
+        self._recent_paths = [p for p in (state.get("recent_paths") or []) if isinstance(p, str)]
         self.sync_scroll = bool(state.get("sync_scroll", False))
         self._scroll_memory: dict[str, int] = dict(state.get("scroll_positions") or {})
         self._syncing_scroll = False
@@ -391,6 +395,8 @@ class MainWindow(QMainWindow):
         sc("Ctrl+R", self.refresh_active)
         sc("Ctrl+Shift+R", self.refresh_all)
         sc("Ctrl+Shift+F", lambda: self.open_search_dialog(None))
+        sc("Ctrl+Z", self.undo_last)
+        sc("Ctrl+D", self.favorite_active_path)
         sc("Ctrl+Shift+W", self.close_all)
         sc("Ctrl+Tab", self.next_tab)
         sc("Ctrl+Shift+Tab", self.prev_tab)
@@ -866,6 +872,21 @@ class MainWindow(QMainWindow):
             3000,
         )
 
+    def undo_last(self) -> None:
+        action = self.undo_stack.pop()
+        if action is None:
+            self.status.showMessage("没有可撤销的操作", 2500)
+            return
+        ok, message, paths = action.undo()
+        self.refresh_all()
+        if paths:
+            tile = self._active_tile()
+            if tile is not None:
+                QTimer.singleShot(450, lambda: self._select_after_refresh(tile, paths))
+        self.status.showMessage(message, 5000)
+        if not ok:
+            return
+
     def _on_tab_order_changed(self) -> None:
         """标签被拖动后，按标签顺序重排组，并保持当前组不变。"""
         order = [item.workspace for item in self.tab_strip.items]
@@ -936,6 +957,7 @@ class MainWindow(QMainWindow):
         try:
             if operation == "new_folder":
                 new_path = fileops.new_folder(tile.current_path)
+                self.undo_stack.push(undo.new_folder_action(new_path))
                 tile.refresh()
                 QTimer.singleShot(400, lambda: self._select_after_refresh(tile, [new_path]))
                 self.status.showMessage(f"已新建：{new_path}", 3000)
@@ -954,6 +976,7 @@ class MainWindow(QMainWindow):
                 if not ok:
                     return
                 new_path = fileops.rename_item(old_path, new_name)
+                self.undo_stack.push(undo.rename_action(old_path, new_path))
                 tile.refresh()
                 QTimer.singleShot(400, lambda: self._select_after_refresh(tile, [new_path]))
                 self.status.showMessage(f"已重命名为：{os.path.basename(new_path)}", 3000)
@@ -1331,6 +1354,30 @@ class MainWindow(QMainWindow):
         boot.setChecked(autostart.enabled())
         boot.setToolTip(autostart.command())
         boot.triggered.connect(self._toggle_autostart)
+        undo_action = menu.addAction(
+            f"撤销：{self.undo_stack.peek_label()}" if len(self.undo_stack) else "撤销（无可撤销）"
+        )
+        undo_action.setShortcut("Ctrl+Z")
+        undo_action.triggered.connect(self.undo_last)
+        menu.addSeparator()
+
+        tools_menu = menu.addMenu("工具")
+        tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
+        tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
+        menu.addSeparator()
+
+        fav_menu = menu.addMenu("收藏路径")
+        fav_menu.addAction("收藏当前路径（Ctrl+D）", self.favorite_active_path)
+        if self.favorites:
+            fav_menu.addSeparator()
+            for path in self.favorites[-15:]:
+                action = fav_menu.addAction(os.path.basename(path) or path)
+                action.setToolTip(path)
+                action.triggered.connect(lambda _c=False, p=path: self._open_favorite(p))
+            fav_menu.addSeparator()
+            fav_menu.addAction("清空收藏", self._clear_favorites)
+        menu.addSeparator()
+
         style_menu = menu.addMenu("外观")
         current = self._state.get("style", "gruvbox-material")
 
@@ -1405,6 +1452,91 @@ class MainWindow(QMainWindow):
                 widget.style().polish(widget)
                 widget.update()
         self.update()
+
+    def open_compare_dialog(self) -> None:
+        from compare_dialog import CompareDialog
+
+        tiles = list(self.tiles)
+        if len(tiles) < 2:
+            self.status.showMessage("需要至少两张卡片才能对比", 3000)
+            return
+        left, right = tiles[0], tiles[1]
+        active = self._active_tile()
+        if active is not None and active in tiles:
+            left = active
+            right = next(tile for tile in tiles if tile is not active)
+        dialog = CompareDialog(left, right, self)
+        dialog.exec()
+
+    def open_dupes_dialog(self) -> None:
+        from dupes_dialog import DupesDialog
+
+        if not self.tiles:
+            self.status.showMessage("先打开文件夹再查找重复文件", 3000)
+            return
+        dialog = DupesDialog(list(self.tiles), self)
+        dialog.exec()
+
+    def _open_favorite(self, path: str) -> None:
+        tile = self._active_tile()
+        if tile is not None and os.path.isdir(path):
+            tile.navigate(path)
+        else:
+            self.add_folder(path, activate=True)
+
+    def _clear_favorites(self) -> None:
+        self.favorites.clear()
+        self._update_completions()
+        self._schedule_save()
+        self.status.showMessage("已清空收藏路径", 2500)
+
+    def favorite_active_path(self) -> None:
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        path = tile.current_path
+        if path in self.favorites:
+            self.favorites.remove(path)
+            self.status.showMessage(f"已取消收藏：{path}", 3000)
+        else:
+            self.favorites.append(path)
+            self.status.showMessage(f"已收藏：{path}（设置 → 收藏路径 里可见）", 3500)
+        self._update_completions()
+        self._schedule_save()
+
+    def _update_completions(self) -> None:
+        items = list(dict.fromkeys(self.favorites + self._recent_paths))
+        tile = self._active_tile()
+        if tile is not None:
+            try:
+                entries = sorted(os.listdir(tile.current_path))[:400]
+                items += [
+                    os.path.join(tile.current_path, name)
+                    for name in entries
+                    if os.path.isdir(os.path.join(tile.current_path, name))
+                ]
+            except OSError:
+                pass
+        seen = []
+        for item in items:
+            if item not in seen:
+                seen.append(item)
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                try:
+                    tile.path_bar.set_completions(seen)
+                except (RuntimeError, AttributeError):
+                    continue
+
+    def _remember_recent(self, path: str) -> None:
+        key = os.path.normcase(path)
+        self._recent_paths = [
+            item for item in self._recent_paths if os.path.normcase(item) != key
+        ]
+        self._recent_paths.insert(0, path)
+        del self._recent_paths[60:]
+        self._update_completions()
 
     def open_search_dialog(self, tile=None) -> None:
         from search_dialog import SearchDialog
@@ -1620,6 +1752,8 @@ class MainWindow(QMainWindow):
                 "tabs": all_tabs,
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
+                "favorites": list(self.favorites),
+                "recent_paths": list(self._recent_paths[:60]),
                 "sync_scroll": self.sync_scroll,
                 "scroll_positions": dict(list(self._scroll_memory.items())[-300:]),
                 "sort_key": self.sort_key,

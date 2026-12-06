@@ -9,6 +9,7 @@ from pathlib import Path
 
 import icons
 from preview import PreviewController
+from sizestat import SizeWorker, human_size
 from thumbgrid import ThumbCache, ThumbDelegate
 import shellops
 from fileops import format_size, selected_summary
@@ -265,6 +266,12 @@ class FolderTile(QFrame):
         self.view.clicked.connect(lambda _idx: self.activated.emit(self))
         self.view.selectionModel().selectionChanged.connect(self._update_status)
         self._preview = PreviewController(self)
+        self._size_worker: SizeWorker | None = None
+        self._size_total = 0
+        self._size_timer = QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.setInterval(900)
+        self._size_timer.timeout.connect(self._start_size_scan)
 
         self._header = self.view.horizontalHeader()
         self._header.setStretchLastSection(False)
@@ -371,6 +378,33 @@ class FolderTile(QFrame):
             self.activated.emit(self)
         return super().eventFilter(obj, event)
 
+    # ------------------------------------------------------------------ 占用统计
+    def _start_size_scan(self) -> None:
+        self._stop_size_scan()
+        worker = SizeWorker(self.current_path, 8.0, self)
+        worker.done.connect(self._on_size_done)
+        worker.finished.connect(worker.deleteLater)
+        self._size_worker = worker
+        worker.start()
+
+    def _stop_size_scan(self) -> None:
+        if self._size_worker is not None:
+            try:
+                self._size_worker.stop()
+                self._size_worker.wait(600)
+            except RuntimeError:
+                pass
+            self._size_worker = None
+
+    def _on_size_done(self, files: int, total: int, truncated: bool) -> None:
+        self._size_total = total
+        self._size_files = files
+        self._size_truncated = truncated
+        self._update_status()
+
+    def schedule_size_scan(self) -> None:
+        self._size_timer.start()
+
     # ------------------------------------------------------------------ 视图
     def _apply_view_mode(self) -> None:
         details = self.view_mode == "details"
@@ -421,6 +455,8 @@ class FolderTile(QFrame):
         if hasattr(self, "grid_view"):
             self.grid_view.setRootIndex(self._proxy.mapFromSource(index))
         self.view.scrollToTop()
+        self._size_total = 0
+        self.schedule_size_scan()
         if record:
             self._history = self._history[: self._hist_index + 1]
             if not self._history or self._history[-1] != target:
@@ -449,6 +485,7 @@ class FolderTile(QFrame):
             self.navigate(parent)
 
     def refresh(self) -> None:
+        self.schedule_size_scan()
         self._model.setRootPath(self.current_path)
         self.view.setRootIndex(self._proxy.mapFromSource(self._model.index(self.current_path)))
         self._empty_timer.start()
@@ -581,6 +618,9 @@ class FolderTile(QFrame):
             visible, total = 0, 0
         selected = self.selected_paths()
         text = f"{visible} 项" if visible == total else f"{visible} / {total} 项"
+        if getattr(self, "_size_total", 0):
+            prefix = "≈" if getattr(self, "_size_truncated", False) else ""
+            text += f" · {prefix}{human_size(self._size_total)}"
         if selected:
             _count, size = selected_summary(selected)
             text += f" · 已选 {len(selected)} 项 · {format_size(size)}"
@@ -617,7 +657,17 @@ class FolderTile(QFrame):
         dialog = BatchRenameDialog(paths, self.window())
         if dialog.exec() != BatchRenameDialog.DialogCode.Accepted:
             return
+        pairs = [
+            (path, os.path.join(os.path.dirname(path), new_name))
+            for path, new_name, status in dialog.preview()
+            if status == "将重命名"
+        ]
         done, errors = dialog.apply()
+        window = self.window()
+        if done and pairs and hasattr(window, "undo_stack"):
+            import undo
+
+            window.undo_stack.push(undo.batch_rename_action(pairs[:done]))
         self.refresh()
         if errors:
             self.notice.emit(f"重命名 {done} 项，{len(errors)} 项失败：" + "；".join(errors[:2]))

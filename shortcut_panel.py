@@ -24,9 +24,11 @@ SECTIONS = [
             ("Alt+→", "前进"),
             ("鼠标 4 / 5 键", "后退 / 前进"),
             ("Alt+↑", "上一级"),
-            ("Ctrl+L / Alt+D", "地址栏"),
+            ("Ctrl+L / Alt+D", "地址栏（输入时补全收藏与子目录）"),
             ("F5", "刷新"),
             ("Ctrl+F", "筛选当前文件夹"),
+            ("Ctrl+Shift+F", "搜索子目录（递归）"),
+            ("Ctrl+D", "收藏 / 取消收藏当前路径"),
         ],
     ),
     (
@@ -38,6 +40,8 @@ SECTIONS = [
             ("Delete", "删除到回收站"),
             ("Ctrl+C / Ctrl+X / Ctrl+V", "复制 / 剪切 / 粘贴"),
             ("Ctrl+A", "全选"),
+            ("Ctrl+Z", "撤销上一步（重命名 / 移动 / 复制 / 新建）"),
+            ("空格", "快速预览（图片 / PDF / 文本）"),
             ("Alt+Enter", "属性"),
         ],
     ),
@@ -56,7 +60,7 @@ class ShortcutPanel(QFrame):
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(6)
 
-        title = QLabel("快捷键（与资源管理器一致）")
+        title = QLabel("快捷键（与资源管理器一致，多出的为本程序增强）")
         title.setObjectName("ShortcutTitle")
         layout.addWidget(title)
 

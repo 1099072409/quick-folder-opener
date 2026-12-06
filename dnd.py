@@ -17,6 +17,7 @@ import threading
 from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QProgressDialog
 
+import undo
 from selectdrag import SelectDragFilter
 
 import clipboard_win
@@ -245,7 +246,13 @@ class PaneDropFilter(QObject):
             self.tile.refresh()
         except RuntimeError:
             return
-        new_paths = list(result.get("mapping", {}).values())
+        mapping = result.get("mapping", {}) or {}
+        if mapping and not result.get("cancelled"):
+            try:
+                self.window.undo_stack.push(undo.transfer_action(mapping, move))
+            except Exception:  # noqa: BLE001
+                pass
+        new_paths = list(mapping.values())
         if new_paths:
             QTimer.singleShot(450, lambda: self._select(new_paths))
 

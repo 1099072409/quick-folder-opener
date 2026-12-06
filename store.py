@@ -20,6 +20,8 @@ DEFAULT_STATE = {
     "tabs": [],              # 扁平记录（兼容旧版）
     "workspaces": [],        # 按组记录：[{"name": ..., "active": ..., "tabs": [...]}]
     "active_workspace": 0,
+    "favorites": [],         # 收藏路径
+    "recent_paths": [],      # 最近访问
     "sync_scroll": False,    # 双栏同步滚动
     "scroll_positions": {},  # {路径: 滚动值}，记住每张卡片看到哪
     "sort_key": "name",      # name | date

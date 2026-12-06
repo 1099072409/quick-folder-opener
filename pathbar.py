@@ -6,7 +6,15 @@ import os
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QStyle
+from PySide6.QtWidgets import (
+    QCompleter,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSizePolicy,
+    QStyle,
+)
 
 
 class PathEdit(QLineEdit):
@@ -52,6 +60,16 @@ class PathBar(QFrame):
         row.addWidget(self.edit, 1)
         self.setFixedHeight(24)
         self.set_path(path)
+
+    def set_completions(self, items: list[str]) -> None:
+        """地址栏补全：收藏路径 + 最近访问 + 当前目录的子文件夹。"""
+        self._completions = list(items)
+        completer = QCompleter(self._completions, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        completer.setMaxVisibleItems(12)
+        self.edit.setCompleter(completer)
 
     def set_path(self, path: str) -> None:
         self._path = path
