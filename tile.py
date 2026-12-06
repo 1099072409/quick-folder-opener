@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 
 import icons
+from archive_view import ArchiveView, looks_like_archive
 from preview import PreviewController
 from sizestat import SizeWorker, human_size
+from tagging import TagDelegate
 from thumbgrid import ThumbCache, ThumbDelegate
 import shellops
 from fileops import format_size, selected_summary
@@ -213,6 +215,17 @@ class FolderTile(QFrame):
             self._sort_actions[(key, desc)] = action
         self.sort_btn.setMenu(self.sort_menu)
 
+        self.tag_btn = QToolButton(self)
+        self.tag_btn.setObjectName("TileBtn")
+        self.tag_btn.setText("标签")
+        self.tag_btn.setToolTip("按颜色标签 / 星标筛选")
+        self.tag_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tag_btn.setFixedHeight(22)
+        self.tag_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.tag_menu = QMenu(self.tag_btn)
+        self._build_tag_menu()
+        self.tag_btn.setMenu(self.tag_menu)
+
         self.search_btn = QToolButton(self)
         self.search_btn.setObjectName("TileBtn")
         self.search_btn.setText("搜")
@@ -230,6 +243,7 @@ class FolderTile(QFrame):
         head.addWidget(self.fwd_btn)
         head.addWidget(self.up_btn)
         head.addWidget(self.path_bar, 1)
+        head.addWidget(self.tag_btn)
         head.addWidget(self.search_btn)
         head.addWidget(self.sort_btn)
         head.addWidget(self.view_btn)
@@ -284,6 +298,8 @@ class FolderTile(QFrame):
         self.view.verticalHeader().setVisible(False)
         self.view.verticalHeader().setDefaultSectionSize(26)
         self._header.sectionClicked.connect(self._on_header_clicked)
+        self.view.setItemDelegate(TagDelegate(self))
+        self.tag_filter = None  # None | ("c", "#xxx") | ("s", True)
 
         self.empty_label = QLabel("此文件夹为空", self)
         self.empty_label.setObjectName("TileEmpty")
@@ -320,6 +336,8 @@ class FolderTile(QFrame):
         self._stack.addWidget(self.view)
         self._stack.addWidget(self.empty_label)
         self._stack.addWidget(self.grid_view)
+        self.archive_view = ArchiveView(self)
+        self._stack.addWidget(self.archive_view)
 
         # ---------- 卡片底部状态栏 ----------
         self.status_label = QLabel("0 项", self)
@@ -570,12 +588,23 @@ class FolderTile(QFrame):
             return
         if rows > 30000:
             return
+        import tagging
+
+        window = self.window()
+        tags = getattr(window, "tags", {}) or {}
         for row in range(rows):
-            if not text:
-                self.view.setRowHidden(row, False)
-                continue
-            name = str(self._proxy.index(row, 0, root).data() or "").lower()
-            self.view.setRowHidden(row, text not in name)
+            index = self._proxy.index(row, 0, root)
+            name = str(index.data() or "").lower()
+            hidden = bool(text) and text not in name
+            if not hidden and self.tag_filter:
+                path = self._model.filePath(self._proxy.mapToSource(index))
+                spec = tags.get(tagging.norm(path), {}) if path else {}
+                kind, value = self.tag_filter
+                if kind == "c":
+                    hidden = spec.get("c") != value
+                elif kind == "s":
+                    hidden = not spec.get("s")
+            self.view.setRowHidden(row, hidden)
         self._empty_timer.start()
         self._update_status()
 
@@ -627,12 +656,27 @@ class FolderTile(QFrame):
         self.status_label.setText(text)
 
     # ------------------------------------------------------------------ 操作
+    def enter_archive(self, path: str) -> bool:
+        if not self.archive_view.open_archive(path):
+            return False
+        self._archive_path = path
+        self._stack.setCurrentIndex(3)
+        self.status_label.setText(f"压缩包内浏览：{os.path.basename(path)}")
+        return True
+
+    def exit_archive(self) -> None:
+        self._archive_path = ""
+        self._stack.setCurrentIndex(2 if self.view_mode == "grid" else 0)
+        self._update_status()
+
     def _on_item_activated(self, index: QModelIndex) -> None:
         path = self._model.filePath(self._proxy.mapToSource(index))
         if not path:
             return
         if os.path.isdir(path):
             self.navigate(path)
+        elif looks_like_archive(path) and self.enter_archive(path):
+            return
         else:
             open_with_default(path)
 
@@ -650,6 +694,31 @@ class FolderTile(QFrame):
     def _show_background_menu(self, pos: QPoint) -> None:
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
+
+    def _apply_tag(self, paths: list[str], color=None, star=None) -> None:
+        window = self.window()
+        if hasattr(window, "set_tag"):
+            window.set_tag(paths, color=color, star=star)
+            self._apply_filter()
+
+    def _build_tag_menu(self) -> None:
+        import tagging
+
+        self.tag_menu.clear()
+        all_action = self.tag_menu.addAction("全部")
+        all_action.triggered.connect(lambda: self.set_tag_filter(None))
+        star_action = self.tag_menu.addAction("★ 只看星标")
+        star_action.triggered.connect(lambda: self.set_tag_filter(("s", True)))
+        self.tag_menu.addSeparator()
+        for name, value in tagging.TAG_COLORS:
+            action = self.tag_menu.addAction(f"只看{name}色")
+            action.triggered.connect(lambda _c=False, v=value: self.set_tag_filter(("c", v)))
+        self.tag_menu.addSeparator()
+        self.tag_menu.addAction("清除筛选", lambda: self.set_tag_filter(None))
+
+    def set_tag_filter(self, spec) -> None:
+        self.tag_filter = spec
+        self._apply_filter()
 
     def _batch_rename(self, paths: list[str]) -> None:
         from batch_rename import BatchRenameDialog
@@ -716,6 +785,18 @@ class FolderTile(QFrame):
             copy_path_action = QAction("复制路径", menu)
             copy_path_action.triggered.connect(lambda: QApplication.clipboard().setText(first))
             menu.addAction(open_action)
+            tag_menu = menu.addMenu("标记")
+            for name, value in __import__("tagging").TAG_COLORS:
+                action = tag_menu.addAction(name)
+                action.triggered.connect(
+                    lambda _c=False, v=value: self._apply_tag(paths, color=v)
+                )
+            tag_menu.addSeparator()
+            tag_menu.addAction("★ 星标", lambda: self._apply_tag(paths, star=True))
+            tag_menu.addAction("取消星标", lambda: self._apply_tag(paths, star=False))
+            tag_menu.addSeparator()
+            tag_menu.addAction("清除颜色", lambda: self._apply_tag(paths, color=""))
+            tag_menu.addAction("清除全部标记", lambda: self._apply_tag(paths, color="", star=False))
             if len(paths) > 1:
                 rename_action = QAction(f"批量重命名 {len(paths)} 项…", menu)
                 rename_action.triggered.connect(lambda: self._batch_rename(paths))
@@ -724,6 +805,10 @@ class FolderTile(QFrame):
                 openas_action = QAction("打开方式…", menu)
                 openas_action.triggered.connect(lambda: self._open_with(first))
                 menu.addAction(openas_action)
+            if not is_dir and looks_like_archive(first):
+                browse_action = QAction("在压缩包内浏览", menu)
+                browse_action.triggered.connect(lambda: self.enter_archive(first))
+                menu.addAction(browse_action)
             if not is_dir and shellops.is_archive(first):
                 stem = shellops.archive_stem(first)
                 extract_here = QAction("用 WinRAR 解压到当前文件夹", menu)

@@ -114,6 +114,9 @@ class MainWindow(QMainWindow):
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.undo_stack = undo.UndoStack()
+        self.tags: dict[str, dict] = {
+            k: v for k, v in (state.get("tags") or {}).items() if isinstance(v, dict)
+        }
         self.favorites = [p for p in (state.get("favorites") or []) if isinstance(p, str)]
         self._recent_paths = [p for p in (state.get("recent_paths") or []) if isinstance(p, str)]
         self.sync_scroll = bool(state.get("sync_scroll", False))
@@ -1353,27 +1356,43 @@ class MainWindow(QMainWindow):
 
     # ================================================================== 菜单
     def _rebuild_settings_menu(self) -> None:
+        """设置菜单：按「文件 / 工具 / 收藏 / 外观 / 系统」分组，别把入口堆成一条长列表。"""
         menu = self.settings_menu
         menu.clear()
-        boot = menu.addAction("开机启动（登录后自动打开）")
-        boot.setCheckable(True)
-        boot.setChecked(autostart.enabled())
-        boot.setToolTip(autostart.command())
-        boot.triggered.connect(self._toggle_autostart)
-        undo_action = menu.addAction(
-            f"撤销：{self.undo_stack.peek_label()}" if len(self.undo_stack) else "撤销（无可撤销）"
+
+        # ---------- 文件 ----------
+        file_menu = menu.addMenu("文件")
+        undo_text = (
+            f"撤销：{self.undo_stack.peek_label()}"
+            if len(self.undo_stack)
+            else "撤销（暂无可撤销）"
         )
+        undo_action = file_menu.addAction(undo_text)
         undo_action.setShortcut("Ctrl+Z")
         undo_action.triggered.connect(self.undo_last)
-        menu.addSeparator()
+        file_menu.addSeparator()
+        file_menu.addAction("新建文件夹", lambda: self._file_shortcut("new_folder"))
+        file_menu.addAction("重命名", lambda: self._file_shortcut("rename"))
+        file_menu.addAction("删除到回收站", lambda: self._file_shortcut("delete"))
+        file_menu.addSeparator()
+        file_menu.addAction("在终端中打开此处", self.open_terminal_here)
+        file_menu.addSeparator()
+        file_menu.addAction("备份与恢复…", self.open_backup_dialog)
 
+        # ---------- 工具 ----------
         tools_menu = menu.addMenu("工具")
         tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
-        menu.addSeparator()
+        tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
+        tools_menu.addSeparator()
+        sync_action = tools_menu.addAction("双栏同步滚动")
+        sync_action.setCheckable(True)
+        sync_action.setChecked(self.sync_scroll)
+        sync_action.triggered.connect(self._set_sync_scroll)
 
+        # ---------- 收藏路径 ----------
         fav_menu = menu.addMenu("收藏路径")
-        fav_menu.addAction("收藏当前路径（Ctrl+D）", self.favorite_active_path)
+        fav_menu.addAction("收藏当前路径", self.favorite_active_path)
         if self.favorites:
             fav_menu.addSeparator()
             for path in self.favorites[-15:]:
@@ -1382,8 +1401,8 @@ class MainWindow(QMainWindow):
                 action.triggered.connect(lambda _c=False, p=path: self._open_favorite(p))
             fav_menu.addSeparator()
             fav_menu.addAction("清空收藏", self._clear_favorites)
-        menu.addSeparator()
 
+        # ---------- 外观 ----------
         style_menu = menu.addMenu("外观")
         current = self._state.get("style", "gruvbox-material")
 
@@ -1416,13 +1435,86 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(size == current_size)
             action.triggered.connect(lambda _checked=False, s=size: self._set_font_size(s))
-        menu.addSeparator()
-        sync_action = menu.addAction("双栏同步滚动")
-        sync_action.setCheckable(True)
-        sync_action.setChecked(self.sync_scroll)
-        sync_action.triggered.connect(self._set_sync_scroll)
-        menu.addAction("打开配置目录", self._open_userdata)
-        menu.addAction("备份与恢复…", self.open_backup_dialog)
+
+        # ---------- 系统 ----------
+        sys_menu = menu.addMenu("系统")
+        boot = sys_menu.addAction("开机启动（登录后自动打开）")
+        boot.setCheckable(True)
+        boot.setChecked(autostart.enabled())
+        boot.setToolTip(autostart.command())
+        boot.triggered.connect(self._toggle_autostart)
+        sys_menu.addAction("打开配置目录", self._open_userdata)
+        sys_menu.addSeparator()
+        sys_menu.addAction("关于…", self.show_about)
+
+    def set_tag(self, paths: list[str], color: str | None = None, star: bool | None = None) -> None:
+        """给文件打标签 / 星标；color 传空串表示清除颜色。"""
+        import tagging
+
+        for path in paths:
+            key = tagging.norm(path)
+            spec = dict(self.tags.get(key, {}))
+            if color is not None:
+                if color:
+                    spec["c"] = color
+                else:
+                    spec.pop("c", None)
+            if star is not None:
+                if star:
+                    spec["s"] = True
+                else:
+                    spec.pop("s", None)
+            if spec:
+                self.tags[key] = spec
+            else:
+                self.tags.pop(key, None)
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                try:
+                    tile.view.viewport().update()
+                    if hasattr(tile, "grid_view"):
+                        tile.grid_view.viewport().update()
+                except RuntimeError:
+                    continue
+        self._schedule_save()
+        label = "已更新标记"
+        if len(paths) == 1:
+            label = f"已标记：{os.path.basename(paths[0])}"
+        self.status.showMessage(f"{label}（{len(paths)} 项）", 2500)
+
+    def open_terminal_here(self) -> None:
+        import subprocess
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        path = tile.current_path
+        candidates = [
+            (["wt.exe", "-d", path], None),
+            (["powershell.exe", "-NoExit", "-Command", "Set-Location -LiteralPath ."], path),
+            (["cmd.exe", "/k", "cd /d ."], path),
+        ]
+        for command, cwd in candidates:
+            try:
+                subprocess.Popen(command, cwd=cwd or path)
+                self.status.showMessage(f"已在此处打开终端：{path}", 2500)
+                return
+            except (FileNotFoundError, OSError):
+                continue
+        self.status.showMessage("没找到可用的终端程序", 3000)
+
+    def show_about(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.information(
+            self,
+            "关于",
+            "快捷文件夹打开\n\n"
+            "一个窗口同时看多个文件夹：多卡片平铺、拖拽即复制、"
+            "递归搜索、空格预览、310 套配色 × 10 种形态。\n\n"
+            "开源地址：github.com/1099072409/quick-folder-opener",
+        )
 
     def _apply_tile_skin(self, tile) -> None:
         style = self._state.get("style", "gruvbox-material")
@@ -1758,6 +1850,7 @@ class MainWindow(QMainWindow):
                 "tabs": all_tabs,
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
+                "tags": dict(self.tags),
                 "favorites": list(self.favorites),
                 "recent_paths": list(self._recent_paths[:60]),
                 "sync_scroll": self.sync_scroll,

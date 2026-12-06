@@ -22,6 +22,80 @@ from PySide6.QtWidgets import (
 )
 
 MAX_RESULTS = 5000
+
+_SIZE_UNITS = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}
+
+
+def parse_query(text: str) -> dict:
+    """把 `报告 大小>10M 修改<7d 类型:pdf` 拆成结构化条件。"""
+    keywords: list[str] = []
+    spec: dict = {"keywords": keywords, "ext": None, "size_min": None,
+                  "size_max": None, "days_max": None, "days_min": None}
+    for token in text.split():
+        low = token.lower()
+        if low.startswith(("大小>", "size>")):
+            spec["size_min"] = _parse_size(low.split(">", 1)[1])
+        elif low.startswith(("大小<", "size<")):
+            spec["size_max"] = _parse_size(low.split("<", 1)[1])
+        elif low.startswith(("修改<", "date<")):
+            spec["days_max"] = _parse_days(low.split("<", 1)[1])
+        elif low.startswith(("修改>", "date>")):
+            spec["days_min"] = _parse_days(low.split(">", 1)[1])
+        elif low.startswith(("类型:", "ext:")):
+            spec["ext"] = "." + low.split(":", 1)[1].lstrip(".")
+        elif low.startswith("*."):
+            spec["ext"] = low[1:]
+        else:
+            keywords.append(low)
+    return spec
+
+
+def _parse_size(text: str) -> int | None:
+    text = text.strip()
+    for unit, factor in sorted(_SIZE_UNITS.items(), key=lambda kv: -len(kv[0])):
+        if text.endswith(unit):
+            try:
+                return int(float(text[: -len(unit)]) * factor)
+            except ValueError:
+                return None
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def _parse_days(text: str) -> float | None:
+    text = text.strip()
+    for unit, factor in (("d", 1.0), ("天", 1.0), ("h", 1 / 24), ("m", 30.0), ("月", 30.0), ("y", 365.0)):
+        if text.endswith(unit):
+            try:
+                return float(text[: -len(unit)]) * factor
+            except ValueError:
+                return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def matches_spec(spec: dict, name: str, size: int, mtime: float) -> bool:
+    lowered = name.lower()
+    for keyword in spec["keywords"]:
+        if keyword not in lowered:
+            return False
+    if spec["ext"] and not lowered.endswith(spec["ext"]):
+        return False
+    if spec["size_min"] is not None and size < spec["size_min"]:
+        return False
+    if spec["size_max"] is not None and size > spec["size_max"]:
+        return False
+    if spec["days_max"] is not None or spec["days_min"] is not None:
+        age_days = max(0.0, (time.time() - mtime) / 86400.0) if mtime else 9999
+        if spec["days_max"] is not None and age_days > spec["days_max"]:
+            return False
+        if spec["days_min"] is not None and age_days < spec["days_min"]:
+            return False
+    return True
 MAX_SCAN = 200_000
 
 
@@ -32,8 +106,17 @@ class _ScanWorker(QObject):
     def __init__(self, root: str, keyword: str) -> None:
         super().__init__()
         self.root = root
+        self.spec = parse_query(keyword)
         self.keyword = keyword.lower()
         self._stop = False
+
+    def _name_ok(self, name: str) -> bool:
+        lowered = name.lower()
+        if any(keyword not in lowered for keyword in self.spec["keywords"]):
+            return False
+        if self.spec["ext"] and not lowered.endswith(self.spec["ext"]):
+            return False
+        return True
 
     def stop(self) -> None:
         self._stop = True
@@ -54,8 +137,10 @@ class _ScanWorker(QObject):
                     if scanned > MAX_SCAN:
                         truncated = True
                         break
-                    if self.keyword not in name.lower():
-                        continue
+                    if not matches_spec(self.spec, name, 0, 0):
+                        # 先只按名称/类型粗筛，尺寸与时间在拿到 stat 后再判
+                        if not self._name_ok(name):
+                            continue
                     full = os.path.join(current, name)
                     try:
                         stat = os.stat(full)
@@ -63,6 +148,8 @@ class _ScanWorker(QObject):
                         mtime = stat.st_mtime
                     except OSError:
                         size, mtime = 0, 0.0
+                    if not matches_spec(self.spec, name, size, mtime):
+                        continue
                     is_dir = os.path.isdir(full)
                     matches.append((name, current, size, mtime, is_dir))
                     if len(matches) >= MAX_RESULTS:
@@ -103,7 +190,9 @@ class SearchDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(8)
         self.input = QLineEdit(self)
-        self.input.setPlaceholderText("输入文件名关键字（含子目录，回车开始）…")
+        self.input.setPlaceholderText(
+            "文件名关键字，可加条件：大小>10M  修改<7d  类型:pdf  *.xlsx（回车搜索）"
+        )
         self.input.setClearButtonEnabled(True)
         self.input.returnPressed.connect(self.start_search)
         self.input.textChanged.connect(self._on_text_changed)
