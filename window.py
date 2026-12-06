@@ -36,6 +36,7 @@ from folder_picker import pick_folders
 from groups import GroupEditorDialog, GroupsDialog, normalize_groups
 from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
+import hotkey as hotkey_mod
 import store
 import undo
 import theme
@@ -114,6 +115,8 @@ class MainWindow(QMainWindow):
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.transfer_tasks: list = []  # task_panel.TransferTask
+        self.hotkey = hotkey_mod.GlobalHotkey(self)
+        self._hotkey_enabled = bool(state.get("hotkey", False))
         self.undo_stack = undo.UndoStack()
         self.notes: dict[str, str] = {
             k: v for k, v in (state.get("notes") or {}).items() if isinstance(v, str)
@@ -1477,6 +1480,10 @@ class MainWindow(QMainWindow):
         boot.setChecked(autostart.enabled())
         boot.setToolTip(autostart.command())
         boot.triggered.connect(self._toggle_autostart)
+        hotkey_action = sys_menu.addAction("全局热键唤出（Ctrl+Alt+Space）")
+        hotkey_action.setCheckable(True)
+        hotkey_action.setChecked(self._hotkey_enabled)
+        hotkey_action.triggered.connect(self._toggle_hotkey)
         sys_menu.addAction("打开配置目录", self._open_userdata)
         sys_menu.addSeparator()
         sys_menu.addAction("关于…", self.show_about)
@@ -1675,6 +1682,31 @@ class MainWindow(QMainWindow):
         self.transfer_tasks.append(task)
         del self.transfer_tasks[:-30]
         return task
+
+    def _toggle_hotkey(self, enabled: bool) -> None:
+        if enabled:
+            ok = self.hotkey.register(self._summon)
+            if not ok:
+                self._hotkey_enabled = False
+                self.status.showMessage(
+                    "注册全局热键失败：Ctrl+Alt+Space 可能已被其它程序占用", 5000
+                )
+                self._rebuild_settings_menu()
+                return
+            self._hotkey_enabled = True
+            self.status.showMessage("已启用：Ctrl+Alt+Space 唤出窗口", 3000)
+        else:
+            self.hotkey.unregister()
+            self._hotkey_enabled = False
+            self.status.showMessage("已关闭全局热键", 2500)
+        self._schedule_save()
+
+    def _summon(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def open_task_panel(self) -> None:
         from task_panel import TaskListDialog
@@ -2007,6 +2039,7 @@ class MainWindow(QMainWindow):
                 "tabs": all_tabs,
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
+                "hotkey": bool(self._hotkey_enabled),
                 "notes": dict(self.notes),
                 "columns": dict(self.columns),
                 "scenes": list(self.scenes),

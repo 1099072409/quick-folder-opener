@@ -9,6 +9,7 @@ from pathlib import Path
 
 import icons
 from archive_view import ArchiveView, looks_like_archive
+from image_viewer import ImageViewer, is_image
 from preview import PreviewController
 from sizestat import SizeWorker, human_size
 from tagging import TagDelegate
@@ -706,6 +707,9 @@ class FolderTile(QFrame):
             self.navigate(path)
         elif looks_like_archive(path) and self.enter_archive(path):
             return
+        elif is_image(path):
+            self.open_viewer(path)
+            return
         else:
             open_with_default(path)
 
@@ -723,6 +727,27 @@ class FolderTile(QFrame):
     def _show_background_menu(self, pos: QPoint) -> None:
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
+
+    def open_viewer(self, path: str) -> None:
+        """打开查看器，左右键可在同目录的图片间翻页。"""
+        images: list[str] = []
+        root = self.view.rootIndex()
+        try:
+            for row in range(self._proxy.rowCount(root)):
+                index = self._proxy.index(row, 0, root)
+                candidate = self._model.filePath(self._proxy.mapToSource(index))
+                if candidate and is_image(candidate):
+                    images.append(candidate)
+        except Exception:  # noqa: BLE001
+            images = [path]
+        if path not in images:
+            images.append(path)
+        try:
+            start = images.index(path)
+        except ValueError:
+            start = 0
+        viewer = ImageViewer(images, start, self.window())
+        viewer.exec()
 
     def _checksum(self, paths: list[str]) -> None:
         from checksum_dialog import ChecksumDialog
@@ -840,6 +865,10 @@ class FolderTile(QFrame):
                 rename_action = QAction(f"批量重命名 {len(paths)} 项…", menu)
                 rename_action.triggered.connect(lambda: self._batch_rename(paths))
                 menu.addAction(rename_action)
+            if not is_dir and is_image(first):
+                viewer_action = QAction("用内置查看器打开", menu)
+                viewer_action.triggered.connect(lambda: self.open_viewer(first))
+                menu.addAction(viewer_action)
             checksum_action = QAction("计算校验值（SHA256）…", menu)
             checksum_action.triggered.connect(lambda: self._checksum(paths))
             menu.addAction(checksum_action)
