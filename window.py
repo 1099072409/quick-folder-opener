@@ -127,6 +127,8 @@ class MainWindow(QMainWindow):
         self.density = str(state.get("density", "cozy"))
         self.transfer_queue = TransferQueue(self)
         self.transfer_queue.changed.connect(self._on_queue_changed)
+        self.tray: object | None = None
+        self.minimize_to_tray = bool(state.get("minimize_to_tray", False))
         self.hotkey = hotkey_mod.GlobalHotkey(self)
         self._hotkey_enabled = bool(state.get("hotkey", False))
         self.undo_stack = undo.UndoStack()
@@ -433,6 +435,7 @@ class MainWindow(QMainWindow):
         sc("Ctrl+R", self.refresh_active)
         sc("Ctrl+Shift+R", self.refresh_all)
         sc("Ctrl+Shift+F", lambda: self.open_search_dialog(None))
+        sc("Ctrl+P", self.open_command_palette)
         sc("Ctrl+Shift+W", self.close_all)
         sc("Ctrl+Tab", self.next_tab)
         sc("Ctrl+Shift+Tab", self.prev_tab)
@@ -1511,6 +1514,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
         tools_menu.addAction("终端面板…", self.open_terminal_panel)
+        tools_menu.addAction("磁盘占用（treemap）…", self.open_treemap)
         tools_menu.addAction("标签视图…", self.open_tag_view)
         tools_menu.addAction("自动打标规则…", self.open_auto_tag_dialog)
         tools_menu.addAction("版本历史…", self.open_versions_dialog)
@@ -1618,6 +1622,10 @@ class MainWindow(QMainWindow):
         shell_action.setCheckable(True)
         shell_action.setChecked(shellmenu.is_installed())
         shell_action.triggered.connect(self._toggle_shell_menu)
+        tray_action = sys_menu.addAction("关闭时最小化到托盘")
+        tray_action.setCheckable(True)
+        tray_action.setChecked(self.minimize_to_tray)
+        tray_action.triggered.connect(self._toggle_tray)
         sys_menu.addAction("打开配置目录", self._open_userdata)
         sys_menu.addSeparator()
         sys_menu.addAction("关于…", self.show_about)
@@ -1835,6 +1843,34 @@ class MainWindow(QMainWindow):
             self.transfer_queue.pause()
             self.status.showMessage("已暂停：正在跑的任务会做完，后面的排队等待", 3500)
 
+    def _ensure_tray(self) -> None:
+        if self.tray is None:
+            from tray import TrayIcon
+
+            self.tray = TrayIcon(self)
+            self.tray.show()
+
+    def _toggle_tray(self, enabled: bool) -> None:
+        self.minimize_to_tray = bool(enabled)
+        if enabled:
+            self._ensure_tray()
+            self.status.showMessage("关闭窗口时会缩到托盘，双击托盘图标回来", 3500)
+        elif self.tray is not None:
+            self.tray.hide()
+        self._schedule_save()
+
+    def _quit_app(self) -> None:
+        self._persist_now()
+        if self.tray is not None:
+            self.tray.hide()
+        QApplication.quit()
+
+    def _persist_now(self) -> None:
+        try:
+            self._persist()
+        except Exception:  # noqa: BLE001
+            pass
+
     def _toggle_shell_menu(self, enabled: bool) -> None:
         ok = shellmenu.install() if enabled else shellmenu.uninstall()
         if not ok:
@@ -1946,6 +1982,15 @@ class MainWindow(QMainWindow):
             tile = self._active_tile()
             hits = self.apply_auto_tags(tile, self.auto_tags)
             self.status.showMessage(f"规则已保存，本次给 {hits} 个文件打了标", 3500)
+
+    def open_treemap(self) -> None:
+        from treemap import TreemapDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        TreemapDialog(tile.current_path, self).exec()
 
     def open_tag_view(self) -> None:
         from tagview import TagViewDialog
@@ -2073,6 +2118,53 @@ class MainWindow(QMainWindow):
                     tile.path_bar.set_completions(seen)
                 except (RuntimeError, AttributeError):
                     continue
+
+    def _command_list(self) -> list[tuple[str, str, object]]:
+        """命令面板的条目：标题 / 快捷键提示 / 回调。"""
+        tile = self._active_tile()
+        return [
+            ("添加文件夹", "Ctrl+O", self.add_folder_dialog),
+            ("新建组", "Ctrl+T", self.new_group_dialog),
+            ("关闭当前组", "Ctrl+W", self.close_active),
+            ("刷新当前卡片", "Ctrl+R", lambda: self._active_call("refresh")),
+            ("刷新全部", "Ctrl+Shift+R", self.refresh_all),
+            ("搜索子目录", "Ctrl+Shift+F", lambda: self.open_search_dialog(None)),
+            ("快速预览选中文件", "空格", lambda: self._preview_active()),
+            ("撤销上一步", "Ctrl+Z", self.undo_last),
+            ("收藏当前路径", "Ctrl+D", self.favorite_active_path),
+            ("目录对比", "", self.open_compare_dialog),
+            ("目录同步", "", self.open_compare_dialog),
+            ("查找重复文件", "", self.open_dupes_dialog),
+            ("计算校验值", "", self.open_checksum_for_selection),
+            ("批量处理图片", "", self.open_image_batch_for_selection),
+            ("按规则整理当前文件夹", "", self.open_organize_dialog),
+            ("磁盘占用 treemap", "", self.open_treemap),
+            ("标签视图", "", self.open_tag_view),
+            ("版本历史", "", self.open_versions_dialog),
+            ("自动打标规则", "", self.open_auto_tag_dialog),
+            ("传输任务", "", self.open_task_panel),
+            ("终端面板", "", self.open_terminal_panel),
+            ("在终端中打开此处", "", self.open_terminal_here),
+            ("计划同步", "", self.open_schedule_dialog),
+            ("编辑文件夹备注", "", lambda: self.edit_note(tile)),
+            ("保存当前场景", "", self.save_scene),
+            ("备份与恢复", "", self.open_backup_dialog),
+            ("更多配色", "", self.open_palette_dialog),
+            ("打开配置目录", "", self._open_userdata),
+            ("双栏同步滚动开关", "", lambda: self._set_sync_scroll(not self.sync_scroll)),
+            ("暂停/继续传输队列", "", self.toggle_transfer_pause),
+        ]
+
+    def open_command_palette(self) -> None:
+        from command_palette import CommandPalette
+
+        dialog = CommandPalette(self._command_list(), self)
+        dialog.exec()
+
+    def _preview_active(self) -> None:
+        tile = self._active_tile()
+        if tile is not None:
+            tile._preview.toggle()
 
     def _remember_search(self, keyword: str) -> None:
         keyword = keyword.strip()
@@ -2316,6 +2408,7 @@ class MainWindow(QMainWindow):
                 "tabs": all_tabs,
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
+                "minimize_to_tray": bool(self.minimize_to_tray),
                 "hotkey": bool(self._hotkey_enabled),
                 "search_history": list(self.search_history[:30]),
                 "auto_tags": list(self.auto_tags),
@@ -2510,6 +2603,10 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self.minimize_to_tray and self.tray is not None:
+            event.ignore()
+            self.hide()
+            return
         self._persist()
         self._auto_backup()
         app = QApplication.instance()

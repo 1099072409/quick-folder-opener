@@ -890,6 +890,25 @@ class FolderTile(QFrame):
         self.refresh()
         self.notice.emit(f"已创建 {created} 个链接" if created else "创建链接失败（可能跨盘或不支持）")
 
+    def _who_locks(self, path: str) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        import filelock
+
+        names = filelock.who_locks(path)
+        if names:
+            QMessageBox.information(
+                self.window(),
+                "文件占用",
+                f"{os.path.basename(path)}\n\n被以下程序占用：\n" + "\n".join(names),
+            )
+        else:
+            QMessageBox.information(
+                self.window(),
+                "文件占用",
+                f"{os.path.basename(path)}\n\n没有检测到占用（可能刚释放，或不是文件句柄锁）",
+            )
+
     def _edit_meta(self, paths: list[str]) -> None:
         from meta_dialog import MetaDialog
 
@@ -1053,6 +1072,9 @@ class FolderTile(QFrame):
                 junction_action = QAction("创建目录联接（Junction）", tools_sub)
                 junction_action.triggered.connect(lambda: self._create_link(paths, hard=False))
                 tools_sub.addAction(junction_action)
+            lock_action = QAction("谁占用了这个文件…", tools_sub)
+            lock_action.triggered.connect(lambda: self._who_locks(first))
+            tools_sub.addAction(lock_action)
             meta_action = QAction("时间戳与属性…", tools_sub)
             meta_action.triggered.connect(lambda: self._edit_meta(paths))
             tools_sub.addAction(meta_action)
