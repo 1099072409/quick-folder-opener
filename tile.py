@@ -95,7 +95,17 @@ class FileSortProxy(QSortFilterProxyModel):
         super().__init__(parent)
         self._key = "name"
         self._desc = False
+        self._text = ""
+        self._tag_spec = None
+        self._tags: dict = {}
+        self._model_ref = None
         self.setDynamicSortFilter(True)
+        self.setFilterKeyColumn(0)
+        self.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+    def bind_model(self, model) -> None:
+        """记住源模型，用于按路径查标签。"""
+        self._model_ref = model
 
     def set_sort(self, key: str, desc: bool) -> None:
         self._key = key if key in ("name", "date") else "name"
@@ -673,6 +683,10 @@ class FolderTile(QFrame):
                 self.view.scrollTo(index)
 
     # ------------------------------------------------------------------ 筛选/排序
+    def bind_model(self, model) -> None:
+        """记住源模型，用于按路径查标签。"""
+        self._model_ref = model
+
     def set_sort(self, key: str, desc: bool) -> None:
         self.sort_key = key
         self.sort_desc = desc
@@ -685,11 +699,20 @@ class FolderTile(QFrame):
         self._filter_timer.start()
 
     def _apply_filter(self) -> None:
+        """名称/标签过滤：逐行 setRowHidden。无过滤条件时直接跳过整轮循环。"""
         text = self.filter_edit.text().strip().lower()
         root = self.view.rootIndex()
         try:
             rows = self._proxy.rowCount(root)
-        except Exception:
+        except Exception:  # noqa: BLE001
+            return
+        if not text and not self.tag_filter:
+            if getattr(self, "_rows_hidden", False):
+                for row in range(rows):
+                    self.view.setRowHidden(row, False)
+                self._rows_hidden = False
+            self._empty_timer.start()
+            self._update_status()
             return
         if rows > 30000:
             return
@@ -705,11 +728,9 @@ class FolderTile(QFrame):
                 path = self._model.filePath(self._proxy.mapToSource(index))
                 spec = tags.get(tagging.norm(path), {}) if path else {}
                 kind, value = self.tag_filter
-                if kind == "c":
-                    hidden = spec.get("c") != value
-                elif kind == "s":
-                    hidden = not spec.get("s")
+                hidden = spec.get("c") != value if kind == "c" else not spec.get("s")
             self.view.setRowHidden(row, hidden)
+        self._rows_hidden = True
         self._empty_timer.start()
         self._update_status()
 
@@ -726,13 +747,27 @@ class FolderTile(QFrame):
 
     def _visible_row_count(self) -> int:
         total = self._proxy.rowCount(self.view.rootIndex())
+        if not getattr(self, "_rows_hidden", False):
+            return total
+        hidden = sum(1 for row in range(total) if self.view.isRowHidden(row))
+        return max(0, total - hidden)
+
+    def _source_row_count(self) -> int:
+        try:
+            root = self._proxy.mapToSource(self.view.rootIndex())
+            return self._model.rowCount(root)
+        except Exception:  # noqa: BLE001
+            return self._proxy.rowCount(self.view.rootIndex())
+
+    def _unused_visible_row_count(self) -> int:
+        total = self._proxy.rowCount(self.view.rootIndex())
         hidden = sum(1 for row in range(total) if self.view.isRowHidden(row))
         return max(0, total - hidden)
 
     def _update_empty_hint(self) -> None:
         try:
             rows = self._visible_row_count()
-            total = self._proxy.rowCount(self.view.rootIndex())
+            total = self._source_row_count()
         except Exception:
             rows, total = 1, 1
         if total == 0:
