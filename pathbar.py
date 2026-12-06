@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QCompleter,
+    QMenu,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -28,6 +29,9 @@ class PathEdit(QLineEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+MAX_CRUMBS = 2
 
 
 class PathBar(QFrame):
@@ -117,6 +121,31 @@ class PathBar(QFrame):
             current = parent
         parts.reverse()
 
+        # 只显示最后 MAX_CRUMBS 级，前面的收进「…」菜单，避免长路径吃掉整个头部
+        hidden = parts[:-MAX_CRUMBS] if len(parts) > MAX_CRUMBS else []
+        parts = parts[-MAX_CRUMBS:] if hidden else parts
+
+        if hidden:
+            more = QToolButton(self.crumbs)
+            more.setObjectName("Crumb")
+            more.setText("…")
+            more.setToolTip("显示上层路径")
+            more.setCursor(Qt.CursorShape.PointingHandCursor)
+            more.setAutoRaise(True)
+            more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(more)
+            for name, full in hidden:
+                action = menu.addAction(name)
+                action.setToolTip(full)
+                action.triggered.connect(
+                    lambda _c=False, p=full: self.navigateRequested.emit(p)
+                )
+            more.setMenu(menu)
+            self.crumb_row.addWidget(more)
+            sep = QLabel("›", self.crumbs)
+            sep.setObjectName("CrumbSep")
+            self.crumb_row.addWidget(sep)
+
         for index, (name, full) in enumerate(parts):
             if index:
                 sep = QLabel("›", self.crumbs)
@@ -124,7 +153,8 @@ class PathBar(QFrame):
                 self.crumb_row.addWidget(sep)
             button = QToolButton(self.crumbs)
             button.setObjectName("Crumb")
-            button.setText(name)
+            display = name if len(name) <= 16 else name[:7] + "…" + name[-6:]
+            button.setText(display)
             button.setToolTip(full)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoRaise(True)

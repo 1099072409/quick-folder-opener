@@ -257,7 +257,7 @@ class MainWindow(QMainWindow):
 
         btn_backup = self._tool_button("⇅ 备份", "本地快照 + WebDAV 在线备份 / 恢复")
         btn_backup.clicked.connect(self.open_backup_dialog)
-        btn_refresh = self._tool_button("⟳", "刷新所有卡片（F5）")
+        btn_refresh = self._tool_button("↻", "刷新所有卡片（F5）")
         btn_refresh.clicked.connect(self.refresh_all)
         btn_close_all = self._tool_button("✕", "关闭所有已打开的文件夹")
         btn_close_all.clicked.connect(self.close_all)
