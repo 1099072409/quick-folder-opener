@@ -11,6 +11,8 @@ from PySide6.QtCore import QModelIndex, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileIconProvider, QStyle, QStyledItemDelegate
 
+import pdfthumb
+
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff"}
 THUMB_SIZE = 96
 CACHE_LIMIT = 400
@@ -24,7 +26,7 @@ class ThumbCache:
 
     def get(self, path: str, size: int = THUMB_SIZE) -> QPixmap | None:
         ext = os.path.splitext(path)[1].lower()
-        if ext not in IMAGE_EXTS:
+        if ext not in IMAGE_EXTS and ext != ".pdf":
             return None
         try:
             mtime = os.path.getmtime(path)
@@ -33,6 +35,15 @@ class ThumbCache:
         cached = self._items.get(path)
         if cached and cached[0] == mtime:
             return cached[1]
+
+        if ext == ".pdf":
+            pixmap = pdfthumb.render_page(path, max(160, size * 2))
+            if pixmap is None:
+                return None
+            if len(self._items) >= CACHE_LIMIT:
+                self._items.pop(next(iter(self._items)), None)
+            self._items[path] = (mtime, pixmap)
+            return pixmap
 
         reader = QImageReader(path)
         reader.setAutoTransform(True)

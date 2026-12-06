@@ -13,6 +13,9 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
+import pdfthumb
+import shellthumb
+
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff"}
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".log", ".ini", ".cfg", ".conf", ".json", ".yml", ".yaml",
@@ -31,6 +34,7 @@ class PreviewPopup(QWidget):
 
         self.panel = QWidget(self)
         self.panel.setObjectName("PreviewPanel")
+        self.panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.panel)
@@ -60,8 +64,8 @@ class PreviewPopup(QWidget):
 
         self.setStyleSheet(
             """
-            #PreviewPanel {
-                background: rgba(24, 22, 19, 0.97);
+            QWidget#PreviewPanel {
+                background: #1b1815;
                 border: 1px solid rgba(255, 255, 255, 0.16);
                 border-radius: 12px;
             }
@@ -108,6 +112,28 @@ class PreviewPopup(QWidget):
                 self.image.show()
             else:
                 self.meta.setText(f"图片读取失败 · {_human(size)}")
+        elif ext == ".pdf":
+            pages = pdfthumb.page_count(path)
+            pixmap = pdfthumb.render_page(path, 760)
+            if pixmap is None:
+                pixmap = shellthumb.shell_thumbnail(path, 900)
+            if pixmap is not None:
+                page_text = f"{pages} 页 · " if pages else ""
+                self.meta.setText(f"PDF · {page_text}{_human(size)} · {mtime}")
+                self.image.setPixmap(pixmap)
+                self.image.show()
+            else:
+                self.meta.setText(f"PDF · {_human(size)} · {mtime}（无法生成预览）")
+        elif ext in shellthumb.DOC_EXTS:
+            pixmap = shellthumb.shell_thumbnail(path, 900)
+            if pixmap is not None:
+                self.meta.setText(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
+                self.image.setPixmap(pixmap)
+                self.image.show()
+            else:
+                self.meta.setText(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
+                self.image.setPixmap(self._file_pixmap(name))
+                self.image.show()
         elif ext in TEXT_EXTS:
             self.meta.setText(f"{_human(size)} · {mtime}")
             self.text.setPlainText(_read_text(path))
@@ -214,8 +240,13 @@ class PreviewController(QObject):
         self.tile = tile
         self.view = view or tile.view
         self.popup: PreviewPopup | None = None
+        self._anchor = None
         self.view.installEventFilter(self)
         self.view.viewport().installEventFilter(self)
+        try:
+            self.view.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        except Exception:  # noqa: BLE001
+            pass
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.KeyPress:
@@ -226,9 +257,11 @@ class PreviewController(QObject):
                 self.hide()
                 return True
         if event.type() in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress):
-            self.hide()
-        if event.type() == QEvent.Type.Leave:
-            self.hide()
+            # 点/滚在列表里 = 换文件或滚走，预览跟着收起；点浮层自己不算
+            if self.popup is not None and self.popup.isVisible():
+                pos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else None
+                if pos is None or not self.popup.geometry().contains(pos):
+                    self.hide()
         return super().eventFilter(obj, event)
 
     def toggle(self) -> None:
@@ -240,8 +273,16 @@ class PreviewController(QObject):
             return
         if self.popup is None:
             self.popup = PreviewPopup()
-        anchor = self.tile.mapToGlobal(self.tile.rect().center())
-        self.popup.show_path(paths[0], anchor)
+        self._anchor = self.tile.mapToGlobal(self.tile.rect().center())
+        self.popup.show_path(paths[0], self._anchor)
+
+    def _on_selection_changed(self, *_args) -> None:
+        """预览开着时，方向键换选中项，内容跟着换。"""
+        if self.popup is None or not self.popup.isVisible():
+            return
+        paths = self.tile.selected_paths()
+        if paths and self._anchor is not None:
+            self.popup.show_path(paths[0], self._anchor)
 
     def hide(self) -> None:
         if self.popup is not None:
