@@ -62,6 +62,19 @@ def new_folder(parent: str) -> str:
     return str(candidate)
 
 
+def new_file(parent: str, name: str = "新建文本文档.txt") -> str:
+    """建一个空文件，重名自动加序号。"""
+    base, ext = os.path.splitext(name)
+    candidate = os.path.join(parent, name)
+    index = 1
+    while os.path.exists(candidate):
+        candidate = os.path.join(parent, f"{base} ({index}){ext}")
+        index += 1
+    with open(candidate, "w", encoding="utf-8"):
+        pass
+    return candidate
+
+
 def rename_item(path: str, new_name: str) -> str:
     error = validate_name(new_name)
     if error:

@@ -75,7 +75,8 @@ class ThumbDelegate(QStyledItemDelegate):
         self.icons = QFileIconProvider()
 
     def sizeHint(self, option, index: QModelIndex) -> QSize:  # noqa: N802
-        return QSize(116, 136)
+        size = getattr(self.tile, "_thumb_size", THUMB_SIZE)
+        return QSize(size + 20, size + 40)
 
     def paint(self, painter: QPainter, option, index: QModelIndex) -> None:
         painter.save()
@@ -93,16 +94,17 @@ class ThumbDelegate(QStyledItemDelegate):
 
         path = self._path_of(index)
         thumb = self.cache.get(path) if path else None
-        box = QRect(rect.left() + (rect.width() - THUMB_SIZE) // 2, rect.top() + 8, THUMB_SIZE, THUMB_SIZE)
+        side = getattr(self.tile, "_thumb_size", THUMB_SIZE)
+        box = QRect(rect.left() + (rect.width() - side) // 2, rect.top() + 8, side, side)
         if thumb is not None:
             scaled = thumb.scaled(
-                THUMB_SIZE, THUMB_SIZE,
+                side, side,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
             target = QRect(
-                box.left() + (THUMB_SIZE - scaled.width()) // 2,
-                box.top() + (THUMB_SIZE - scaled.height()) // 2,
+                box.left() + (side - scaled.width()) // 2,
+                box.top() + (side - scaled.height()) // 2,
                 scaled.width(),
                 scaled.height(),
             )

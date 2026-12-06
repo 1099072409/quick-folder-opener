@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QSizePolicy,
     QStyle,
+    QToolButton,
+    QWidget,
 )
 
 
@@ -56,7 +58,18 @@ class PathBar(QFrame):
         self.edit.escapePressed.connect(self._revert)
         self.edit.textChanged.connect(lambda _text: self.activated.emit())
 
+        # 面包屑：平时显示可点击的层级，双击/聚焦时切成输入框
+        self.crumbs = QWidget(self)
+        self.crumb_row = QHBoxLayout(self.crumbs)
+        self.crumb_row.setContentsMargins(0, 0, 0, 0)
+        self.crumb_row.setSpacing(1)
+        self.crumbs.mouseDoubleClickEvent = self._on_crumbs_double_click  # type: ignore[assignment]
+
+        self.edit.setVisible(False)
+        self.edit.installEventFilter(self)
+
         row.addWidget(self.icon)
+        row.addWidget(self.crumbs, 1)
         row.addWidget(self.edit, 1)
         self.setFixedHeight(24)
         self.set_path(path)
@@ -77,12 +90,73 @@ class PathBar(QFrame):
             self.edit.setText(path)
         self.edit.setToolTip(path)
         self.edit.setCursorPosition(0)
+        self._rebuild_crumbs(path)
 
-    def focus_address(self) -> None:
+    def _rebuild_crumbs(self, path: str) -> None:
+        while self.crumb_row.count():
+            item = self.crumb_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        parts: list[tuple[str, str]] = []
+        current = path
+        while True:
+            name = os.path.basename(current.rstrip("\\/"))
+            parent = os.path.dirname(current.rstrip("\\/"))
+            if not name:
+                name = current.rstrip("\\/") or current
+                parts.append((name, current))
+                break
+            parts.append((name, current))
+            if not parent or parent == current:
+                parts.append((parent or current, parent or current))
+                break
+            current = parent
+        parts.reverse()
+
+        for index, (name, full) in enumerate(parts):
+            if index:
+                sep = QLabel("›", self.crumbs)
+                sep.setObjectName("CrumbSep")
+                self.crumb_row.addWidget(sep)
+            button = QToolButton(self.crumbs)
+            button.setObjectName("Crumb")
+            button.setText(name)
+            button.setToolTip(full)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setAutoRaise(True)
+            button.clicked.connect(lambda _c=False, p=full: self.navigateRequested.emit(p))
+            self.crumb_row.addWidget(button)
+        self.crumb_row.addStretch(1)
+
+    def _on_crumbs_double_click(self, event) -> None:  # noqa: N802
+        self.enter_edit_mode()
+        event.accept()
+
+    def enter_edit_mode(self) -> None:
+        self.crumbs.setVisible(False)
+        self.edit.setVisible(True)
+        self.edit.setText(self._path)
         self.edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.edit.selectAll()
 
+    def exit_edit_mode(self) -> None:
+        self.edit.setVisible(False)
+        self.crumbs.setVisible(True)
+        self._rebuild_crumbs(self._path)
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if obj is self.edit and event.type() == event.Type.FocusOut:
+            if not self.edit.text().strip() or self.edit.text().strip() == self._path:
+                self.exit_edit_mode()
+        return super().eventFilter(obj, event)
+
+    def focus_address(self) -> None:
+        self.enter_edit_mode()
+
     def _commit(self) -> None:
+        self.exit_edit_mode()
         text = self.edit.text().strip().strip('"')
         if not text:
             self._revert()

@@ -156,6 +156,15 @@ QLabel#TileNote {
 }
 QLabel#TileEmpty { color: #6d6d6d; }
 
+QToolButton#Crumb {
+    border: none;
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: #c9c9c9;
+    background: transparent;
+}
+QToolButton#Crumb:hover { background: #2e2e2e; color: #ffffff; }
+QLabel#CrumbSep { color: #6b6b6b; }
 QToolButton#TileBtn {
     border: none;
     border-radius: 5px;

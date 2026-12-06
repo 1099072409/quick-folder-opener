@@ -135,6 +135,7 @@ class FolderTile(QFrame):
     operationRequested = Signal(str)
     sortRequested = Signal(str, bool)
     searchRequested = Signal(object)
+    openGroupRequested = Signal(str)   # 中键：在新组里打开该文件夹
     viewModeChanged = Signal(object, str)
     notice = Signal(str)
 
@@ -299,6 +300,7 @@ class FolderTile(QFrame):
         self.view.verticalHeader().setVisible(False)
         self.view.verticalHeader().setDefaultSectionSize(26)
         self._header.sectionClicked.connect(self._on_header_clicked)
+        self._header.sectionResized.connect(self._remember_columns)
         self.view.setItemDelegate(TagDelegate(self))
         self.tag_filter = None  # None | ("c", "#xxx") | ("s", True)
 
@@ -319,6 +321,7 @@ class FolderTile(QFrame):
         self.grid_view.setUniformItemSizes(True)
         self.grid_view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.grid_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._thumb_size = 96
         self.grid_view.setIconSize(QSize(96, 96))
         self.grid_view.setGridSize(QSize(116, 136))
         self.grid_view.setSpacing(2)
@@ -356,6 +359,7 @@ class FolderTile(QFrame):
 
         for widget in (header, self.path_bar, self.status_label):
             widget.installEventFilter(self)
+        self.view.viewport().installEventFilter(self)
 
         self._model.directoryLoaded.connect(self._on_directory_loaded)
         self._model.rowsInserted.connect(self._on_rows_changed)
@@ -418,6 +422,19 @@ class FolderTile(QFrame):
     def eventFilter(self, obj, event):  # noqa: N802
         if event.type() == event.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self.activated.emit(self)
+        if obj is self.view.viewport():
+            if event.type() == event.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
+                index = self.view.indexAt(event.position().toPoint())
+                if index.isValid():
+                    path = self._model.filePath(self._proxy.mapToSource(index))
+                    if path and os.path.isdir(path):
+                        self.openGroupRequested.emit(path)
+                        return True
+            if event.type() == event.Type.MouseButtonDblClick:
+                index = self.view.indexAt(event.position().toPoint())
+                if not index.isValid():
+                    self.go_up()
+                    return True
         return super().eventFilter(obj, event)
 
     # ------------------------------------------------------------------ 占用统计
@@ -448,6 +465,12 @@ class FolderTile(QFrame):
         self._size_timer.start()
 
     # ------------------------------------------------------------------ 视图
+    def set_thumb_size(self, size: int) -> None:
+        self._thumb_size = int(size)
+        self.grid_view.setIconSize(QSize(self._thumb_size, self._thumb_size))
+        self.grid_view.setGridSize(QSize(self._thumb_size + 20, self._thumb_size + 40))
+        self.grid_view.doItemsLayout()
+
     def set_visible_columns(self, columns: dict) -> None:
         """columns: {"size": bool, "type": bool, "date": bool}"""
         self.columns = dict(columns)
@@ -484,6 +507,28 @@ class FolderTile(QFrame):
         self.set_view_mode(order[(index + 1) % len(order)])
         self.viewModeChanged.emit(self, self.view_mode)
 
+    def _remember_columns(self, *_args) -> None:
+        window = self.window()
+        store = getattr(window, "column_widths", None)
+        if store is None:
+            return
+        store[os.path.normcase(self.current_path)] = [
+            self.view.columnWidth(c) for c in range(4)
+        ]
+        if hasattr(window, "_schedule_save"):
+            window._schedule_save()
+
+    def _restore_columns(self) -> None:
+        window = self.window()
+        widths = getattr(window, "column_widths", {}).get(
+            os.path.normcase(self.current_path)
+        )
+        if not widths:
+            return
+        for column, width in enumerate(widths):
+            if width > 0:
+                self.view.setColumnWidth(column, width)
+
     def _on_header_clicked(self, column: int) -> None:
         if column == 0:
             self.set_sort("name", not self.sort_desc if self.sort_key == "name" else False)
@@ -503,6 +548,7 @@ class FolderTile(QFrame):
         if hasattr(self, "grid_view"):
             self.grid_view.setRootIndex(self._proxy.mapFromSource(index))
         self.view.scrollToTop()
+        QTimer.singleShot(260, self._restore_columns)
         self._size_total = 0
         self.schedule_size_scan()
         if record:

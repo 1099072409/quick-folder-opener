@@ -117,6 +117,11 @@ class MainWindow(QMainWindow):
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.transfer_tasks: list = []  # task_panel.TransferTask
+        self.column_widths: dict[str, list[int]] = {
+            k: v for k, v in (state.get("column_widths") or {}).items() if isinstance(v, list)
+        }
+        self.thumb_size = int(state.get("thumb_size", 96) or 96)
+        self.density = str(state.get("density", "cozy"))
         self.transfer_queue = TransferQueue(self)
         self.transfer_queue.changed.connect(self._on_queue_changed)
         self.hotkey = hotkey_mod.GlobalHotkey(self)
@@ -509,6 +514,7 @@ class MainWindow(QMainWindow):
         tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
         tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
         tile.searchRequested.connect(self.open_search_dialog)
+        tile.openGroupRequested.connect(self._open_in_new_group)
         tile.view.verticalScrollBar().valueChanged.connect(
             lambda _value, t=tile: self._on_tile_scrolled(t)
         )
@@ -603,6 +609,7 @@ class MainWindow(QMainWindow):
         self._apply_tile_skin(tile)  # 新卡片也要吃到形态描边/行高
         self._apply_notes(tile)
         tile.set_visible_columns(self.columns)
+        tile.set_thumb_size(self.thumb_size)
         QTimer.singleShot(700, lambda t=tile: self._restore_scroll(t))
         self._schedule_save()
         if same_count:
@@ -892,6 +899,71 @@ class MainWindow(QMainWindow):
             "已开启：滚动任意一张卡片，其它卡片跟着走" if enabled else "已关闭同步滚动",
             3000,
         )
+
+    def _new_text_file(self) -> None:
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        path = fileops.new_file(tile.current_path)
+        self.undo_stack.push(undo.new_folder_action(path))
+        tile.refresh()
+        QTimer.singleShot(400, lambda: self._select_after_refresh(tile, [path]))
+        self.status.showMessage(f"已新建：{os.path.basename(path)}", 2500)
+
+    def set_thumb_size(self, size: int) -> None:
+        self.thumb_size = int(size)
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                tile.set_thumb_size(self.thumb_size)
+        self._schedule_save()
+        self.status.showMessage(f"缩略图尺寸：{size}px", 2000)
+
+    def set_density(self, mode: str) -> None:
+        self.density = "compact" if mode == "compact" else "cozy"
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                self._apply_tile_skin(tile)
+        self._schedule_save()
+        self.status.showMessage(
+            "密度：紧凑" if self.density == "compact" else "密度：舒适", 2000
+        )
+
+    def _permanent_delete(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        tile = self._active_tile()
+        paths = tile.selected_paths() if tile else []
+        if not paths:
+            self.status.showMessage("先选中要删除的项目", 2500)
+            return
+        confirm = QMessageBox.warning(
+            self,
+            "永久删除",
+            f"将永久删除 {len(paths)} 项，不进回收站、无法撤销：\n\n"
+            + "\n".join(os.path.basename(p) for p in paths[:8])
+            + ("\n…" if len(paths) > 8 else ""),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+        import shutil
+
+        done = 0
+        errors = []
+        for path in paths:
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+                done += 1
+            except OSError as exc:
+                errors.append(f"{os.path.basename(path)}：{exc}")
+        tile.refresh()
+        tail = f"，{len(errors)} 项失败" if errors else ""
+        self.status.showMessage(f"已永久删除 {done} 项{tail}", 4000)
 
     def undo_last(self) -> None:
         action = self.undo_stack.pop()
@@ -1243,6 +1315,10 @@ class MainWindow(QMainWindow):
             self.favorite_active_path()
             event.accept()
             return
+        if key == Qt.Key.Key_Delete and shift:
+            self._permanent_delete()
+            event.accept()
+            return
         if ctrl and key == Qt.Key.Key_Z and not shift:
             self.undo_last()
             event.accept()
@@ -1291,6 +1367,15 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def eventFilter(self, obj, event):  # noqa: N802
+        if event.type() == event.Type.Wheel and (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            step = 1 if event.angleDelta().y() > 0 else -1
+            size = int(self._state.get("font_size", 10) or 10)
+            target = max(9, min(12, size + step))
+            if target != size:
+                self._set_font_size(target)
+            return True
         if obj is getattr(self, "shortcut_btn", None):
             if event.type() == QEvent.Type.Enter:
                 if self._shortcut_panel is None:
@@ -1400,6 +1485,7 @@ class MainWindow(QMainWindow):
         undo_action.triggered.connect(self.undo_last)
         file_menu.addSeparator()
         file_menu.addAction("新建文件夹", lambda: self._file_shortcut("new_folder"))
+        file_menu.addAction("新建文本文档", self._new_text_file)
         file_menu.addAction("重命名", lambda: self._file_shortcut("rename"))
         file_menu.addAction("删除到回收站", lambda: self._file_shortcut("delete"))
         file_menu.addSeparator()
@@ -1415,6 +1501,18 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("传输任务…", self.open_task_panel)
         pause_label = "继续传输队列" if self.transfer_queue.paused else "暂停传输队列"
         tools_menu.addAction(pause_label, self.toggle_transfer_pause)
+        thumb_menu = tools_menu.addMenu("缩略图大小")
+        for size, label in ((80, "小 80px"), (96, "中 96px"), (128, "大 128px")):
+            action = thumb_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self.thumb_size == size)
+            action.triggered.connect(lambda _c=False, s=size: self.set_thumb_size(s))
+        density_menu = tools_menu.addMenu("行高密度")
+        for mode, label in (("cozy", "舒适"), ("compact", "紧凑")):
+            action = density_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self.density == mode)
+            action.triggered.connect(lambda _c=False, m=mode: self.set_density(m))
         columns_menu = tools_menu.addMenu("显示列")
         for key, label in (("size", "大小"), ("type", "类型"), ("date", "修改时间")):
             action = columns_menu.addAction(label)
@@ -1538,6 +1636,7 @@ class MainWindow(QMainWindow):
         for workspace in self.workspaces:
             for tile in workspace.tiles:
                 tile.set_visible_columns(self.columns)
+        tile.set_thumb_size(self.thumb_size)
         self._schedule_save()
 
     # ---------- 场景 ----------
@@ -1670,8 +1769,9 @@ class MainWindow(QMainWindow):
             )
         else:
             tile.setStyleSheet("")
+        base = 22 if self.density == "compact" else 26
         tile.view.verticalHeader().setDefaultSectionSize(
-            int(round(26 * theme.form_density(form)))
+            int(round(base * theme.form_density(form)))
         )
 
     def _apply_look(self) -> None:
@@ -1700,6 +1800,9 @@ class MainWindow(QMainWindow):
         self.transfer_tasks.append(task)
         del self.transfer_tasks[:-30]
         return task
+
+    def _open_in_new_group(self, path: str) -> None:
+        self.open_paths_as_new_group(self._next_group_name(), [path])
 
     def _on_queue_changed(self) -> None:
         dialog = getattr(self, "_task_dialog", None)
@@ -2083,6 +2186,9 @@ class MainWindow(QMainWindow):
                 "workspaces": workspaces,
                 "active_workspace": active_workspace,
                 "hotkey": bool(self._hotkey_enabled),
+                "column_widths": dict(list(self.column_widths.items())[-200:]),
+                "thumb_size": self.thumb_size,
+                "density": self.density,
                 "notes": dict(self.notes),
                 "columns": dict(self.columns),
                 "scenes": list(self.scenes),
