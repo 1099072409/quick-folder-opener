@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 TAB_WIDTH = 174
+TAB_MIN_WIDTH = 96
 TAB_HEIGHT = 30
 STRIP_HEIGHT = 36
 
@@ -51,6 +52,8 @@ class TabItem(QFrame):
     activated = Signal(object)
     closeRequested = Signal(object)
     contextRequested = Signal(object, QPoint)
+    dragMoved = Signal(object, QPoint)   # (self, 全局坐标)
+    dragFinished = Signal(object)
 
     def __init__(self, workspace, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -103,10 +106,33 @@ class TabItem(QFrame):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.position().toPoint()
+            self._dragging = False
             self.activated.emit(self)
         elif event.button() == Qt.MouseButton.MiddleButton:
             self.closeRequested.emit(self)
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+        start = getattr(self, "_press_pos", None)
+        if start is None:
+            return
+        moved = (event.position().toPoint() - start).manhattanLength()
+        if moved < 8 and not getattr(self, "_dragging", False):
+            return
+        self._dragging = True
+        self.dragMoved.emit(self, event.globalPosition().toPoint())
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if getattr(self, "_dragging", False):
+            self._dragging = False
+            self.dragFinished.emit(self)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def _on_context(self, pos: QPoint) -> None:
         self.contextRequested.emit(self, self.mapToGlobal(pos))
@@ -119,6 +145,7 @@ class TabStrip(QWidget):
     closeRequested = Signal(object)   # TabItem
     contextRequested = Signal(object, QPoint)
     addRequested = Signal()
+    orderChanged = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -165,6 +192,8 @@ class TabStrip(QWidget):
         item.activated.connect(self.activated)
         item.closeRequested.connect(self.closeRequested)
         item.contextRequested.connect(self.contextRequested)
+        item.dragMoved.connect(self._on_drag_moved)
+        item.dragFinished.connect(lambda _item: self.orderChanged.emit())
         self.row.insertWidget(max(0, self.row.count() - 2), item)  # 插到「＋」之前
         self.items.append(item)
         self._update_min_width()
@@ -199,8 +228,38 @@ class TabStrip(QWidget):
 
     # ------------------------------------------------------------------ 内部
     def _update_min_width(self) -> None:
-        width = len(self.items) * (TAB_WIDTH + self.row.spacing()) + self.add_btn.width() + 8
-        self.container.setMinimumWidth(width)
+        """标签宽度自适应：挤的时候收缩到 96px，宽裕时最多 174px。"""
+        count = len(self.items)
+        if not count:
+            self.container.setMinimumWidth(self.add_btn.width() + 8)
+            return
+        spacing = self.row.spacing()
+        available = self.scroll.viewport().width() - self.add_btn.width() - 8 - spacing * count
+        per = max(TAB_MIN_WIDTH, min(TAB_WIDTH, available // count)) if available > 0 else TAB_WIDTH
+        for item in self.items:
+            item.setFixedWidth(int(per))
+        total = count * per + spacing * count + self.add_btn.width() + 8
+        self.container.setMinimumWidth(int(total))
+
+    def _on_drag_moved(self, item, global_pos) -> None:
+        """拖动中实时换位。"""
+        if item not in self.items:
+            return
+        current = self.items.index(item)
+        target = current
+        for index, other in enumerate(self.items):
+            if other is item:
+                continue
+            center = other.mapToGlobal(other.rect().center()).x()
+            if index < current and global_pos.x() < center:
+                target = min(target, index)
+            elif index > current and global_pos.x() > center:
+                target = max(target, index)
+        if target != current:
+            self.items.insert(target, self.items.pop(current))
+            self.row.removeWidget(item)
+            self.row.insertWidget(max(0, target), item)
+            item.raise_()
 
     def _ensure_visible(self) -> None:
         if self.items:
@@ -219,3 +278,4 @@ class TabStrip(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self._update_min_width()

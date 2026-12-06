@@ -155,6 +155,8 @@ class FolderTile(QFrame):
         self._history: list[str] = [self.root_path]
         self._hist_index = 0
         self.view_mode = view_mode if view_mode in ("list", "details") else "list"
+        self.sort_key = sort_key
+        self.sort_desc = sort_desc
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 8)
@@ -181,6 +183,31 @@ class FolderTile(QFrame):
             "切换 列表 / 详情视图",
             self.toggle_view,
         )
+        self.sort_btn = QToolButton(self)
+        self.sort_btn.setObjectName("TileBtn")
+        self.sort_btn.setText("⇅")
+        self.sort_btn.setToolTip("这张卡片的排序方式（只影响本卡片）")
+        self.sort_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sort_btn.setFixedSize(22, 22)
+        self.sort_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.sort_menu = QMenu(self.sort_btn)
+        self._sort_actions = {}
+        for label, key, desc in (
+            ("名称（A→Z）", "name", False),
+            ("名称（Z→A）", "name", True),
+            ("修改日期（新→旧）", "date", True),
+            ("修改日期（旧→新）", "date", False),
+        ):
+            action = QAction(label, self.sort_menu)
+            action.setCheckable(True)
+            action.setChecked(key == self.sort_key and desc == self.sort_desc)
+            action.triggered.connect(
+                lambda _checked=False, k=key, d=desc: self.set_sort(k, d)
+            )
+            self.sort_menu.addAction(action)
+            self._sort_actions[(key, desc)] = action
+        self.sort_btn.setMenu(self.sort_menu)
+
         self.refresh_btn = self._nav_button(icons.refresh_icon(), "刷新（F5）", self.refresh)
         self.refresh_btn.setIconSize(QSize(15, 15))
         self.close_btn = self._nav_button(icons.close_icon(), "移除此文件夹", self._emit_close)
@@ -190,6 +217,7 @@ class FolderTile(QFrame):
         head.addWidget(self.fwd_btn)
         head.addWidget(self.up_btn)
         head.addWidget(self.path_bar, 1)
+        head.addWidget(self.sort_btn)
         head.addWidget(self.view_btn)
         head.addWidget(self.refresh_btn)
         head.addWidget(self.close_btn)
@@ -325,9 +353,9 @@ class FolderTile(QFrame):
 
     def _on_header_clicked(self, column: int) -> None:
         if column == 0:
-            self.sortRequested.emit("name", False)
+            self.set_sort("name", not self.sort_desc if self.sort_key == "name" else False)
         elif column == 3:
-            self.sortRequested.emit("date", True)
+            self.set_sort("date", not self.sort_desc if self.sort_key == "date" else True)
 
     # ------------------------------------------------------------------ 导航
     def navigate(self, path: str, emit: bool = True, record: bool = True) -> None:
@@ -412,6 +440,10 @@ class FolderTile(QFrame):
 
     # ------------------------------------------------------------------ 筛选/排序
     def set_sort(self, key: str, desc: bool) -> None:
+        self.sort_key = key
+        self.sort_desc = desc
+        for (k, d), action in getattr(self, "_sort_actions", {}).items():
+            action.setChecked(k == key and d == desc)
         self._proxy.set_sort(key, desc)
         self._filter_timer.start()
 

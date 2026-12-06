@@ -183,6 +183,7 @@ class MainWindow(QMainWindow):
 
         # ---------- 标签条 ----------
         self.tab_strip = TabStrip(central)
+        self.tab_strip.orderChanged.connect(self._on_tab_order_changed)
         self.tab_strip.activated.connect(self._on_group_tab_activated)
         self.tab_strip.closeRequested.connect(self._on_group_tab_close)
         self.tab_strip.contextRequested.connect(self._show_group_tab_menu)
@@ -475,7 +476,7 @@ class MainWindow(QMainWindow):
         tile.activated.connect(self._on_tile_activated)
         tile.pathChanged.connect(self._on_tile_path_changed)
         tile.operationRequested.connect(self._run_file_op)
-        tile.sortRequested.connect(self._set_sort)
+        tile.sortRequested.connect(lambda key, desc, t=tile: t.set_sort(key, desc))
         tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
         tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
 
@@ -827,6 +828,17 @@ class MainWindow(QMainWindow):
         # 故意不自动滚动：点哪张卡片就停在哪，不把整张卡片"拽"进视口
         self._schedule_save()
 
+    def _on_tab_order_changed(self) -> None:
+        """标签被拖动后，按标签顺序重排组，并保持当前组不变。"""
+        order = [item.workspace for item in self.tab_strip.items]
+        if len(order) != len(self.workspaces):
+            return
+        current = self.current_workspace
+        self.workspaces = order
+        self._ws_index = self.workspaces.index(current) if current in self.workspaces else 0
+        self.tab_strip.set_active(self._ws_index)
+        self._schedule_save()
+
     def _jump_to(self, index: int) -> None:
         if 0 <= index < len(self.workspaces):
             self._switch_workspace(index)
@@ -1109,6 +1121,7 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"常用组合已更新，共 {len(self.groups)} 个", 3000)
 
     def _set_sort(self, key: str, desc: bool) -> None:
+        """工具栏的排序：改默认值并应用到**所有**卡片。"""
         self.sort_key = key
         self.sort_desc = desc
         for (k, d), action in self._sort_actions.items():
