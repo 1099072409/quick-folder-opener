@@ -209,12 +209,13 @@ def _human(size: int) -> str:
 class PreviewController(QObject):
     """给某张卡片的文件列表装上「空格预览」。"""
 
-    def __init__(self, tile) -> None:
+    def __init__(self, tile, view=None) -> None:
         super().__init__(tile)
         self.tile = tile
+        self.view = view or tile.view
         self.popup: PreviewPopup | None = None
-        tile.view.installEventFilter(self)
-        tile.view.viewport().installEventFilter(self)
+        self.view.installEventFilter(self)
+        self.view.viewport().installEventFilter(self)
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.KeyPress:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import icons
 from preview import PreviewController
+from thumbgrid import ThumbCache, ThumbDelegate
 import shellops
 from fileops import format_size, selected_summary
 from pathbar import PathBar
@@ -24,6 +25,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QListView,
     QAbstractItemView,
     QApplication,
     QFileSystemModel,
@@ -280,11 +282,37 @@ class FolderTile(QFrame):
         self.empty_label.setObjectName("TileEmpty")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        # ---------- 缩略图网格（与列表共用同一个代理模型） ----------
+        self._thumb_cache = ThumbCache()
+        self.grid_view = QListView(self)
+        self.grid_view.setObjectName("ThumbGrid")
+        self.grid_view.setModel(self._proxy)
+        self.grid_view.setViewMode(QListView.ViewMode.IconMode)
+        self.grid_view.setResizeMode(QListView.ResizeMode.Adjust)
+        self.grid_view.setMovement(QListView.Movement.Static)
+        self.grid_view.setFlow(QListView.Flow.LeftToRight)
+        self.grid_view.setWrapping(True)
+        self.grid_view.setUniformItemSizes(True)
+        self.grid_view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.grid_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.grid_view.setIconSize(QSize(96, 96))
+        self.grid_view.setGridSize(QSize(116, 136))
+        self.grid_view.setSpacing(2)
+        self.grid_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.grid_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid_view.setItemDelegate(ThumbDelegate(self, self._thumb_cache))
+        self.grid_view.doubleClicked.connect(self._on_item_activated)
+        self.grid_view.clicked.connect(lambda _idx: self.activated.emit(self))
+        self.grid_view.customContextMenuRequested.connect(self._show_item_menu)
+        self.grid_view.selectionModel().selectionChanged.connect(self._update_status)
+        self._preview_grid = PreviewController(self, view=self.grid_view)
+
         self._stack_host = QWidget(self)
         self._stack = QStackedLayout(self._stack_host)
         self._stack.setContentsMargins(0, 0, 0, 0)
         self._stack.addWidget(self.view)
         self._stack.addWidget(self.empty_label)
+        self._stack.addWidget(self.grid_view)
 
         # ---------- 卡片底部状态栏 ----------
         self.status_label = QLabel("0 项", self)
@@ -346,6 +374,15 @@ class FolderTile(QFrame):
     # ------------------------------------------------------------------ 视图
     def _apply_view_mode(self) -> None:
         details = self.view_mode == "details"
+        grid = self.view_mode == "grid"
+        if hasattr(self, "grid_view"):
+            self.grid_view.setRootIndex(self.view.rootIndex())
+            self.grid_view.setVisible(grid)
+        if grid:
+            self._header.setVisible(False)
+            self.view_btn.setToolTip("当前：缩略图（点击切换）")
+            self._update_empty_hint()
+            return
         self._header.setVisible(details)
         for column in (1, 3):
             self.view.setColumnHidden(column, not details)
@@ -356,11 +393,13 @@ class FolderTile(QFrame):
         )
 
     def set_view_mode(self, mode: str) -> None:
-        self.view_mode = mode if mode in ("list", "details") else "list"
+        self.view_mode = mode if mode in ("list", "details", "grid") else "list"
         self._apply_view_mode()
 
     def toggle_view(self) -> None:
-        self.set_view_mode("details" if self.view_mode == "list" else "list")
+        order = ["list", "details", "grid"]
+        index = order.index(self.view_mode) if self.view_mode in order else 0
+        self.set_view_mode(order[(index + 1) % len(order)])
         self.viewModeChanged.emit(self, self.view_mode)
 
     def _on_header_clicked(self, column: int) -> None:
@@ -379,6 +418,8 @@ class FolderTile(QFrame):
             return
         self.current_path = target
         self.view.setRootIndex(self._proxy.mapFromSource(index))
+        if hasattr(self, "grid_view"):
+            self.grid_view.setRootIndex(self._proxy.mapFromSource(index))
         self.view.scrollToTop()
         if record:
             self._history = self._history[: self._hist_index + 1]
@@ -426,6 +467,16 @@ class FolderTile(QFrame):
     def selected_paths(self) -> list[str]:
         paths: list[str] = []
         seen: set[str] = set()
+        if self.view_mode == "grid" and hasattr(self, "grid_view"):
+            for index in self.grid_view.selectionModel().selectedIndexes():
+                if index.column() != 0:
+                    continue
+                path = self._model.filePath(self._proxy.mapToSource(index))
+                key = os.path.normcase(path)
+                if path and key not in seen:
+                    seen.add(key)
+                    paths.append(path)
+            return paths
         for index in self.view.selectionModel().selectedRows(0):
             path = self._model.filePath(self._proxy.mapToSource(index))
             key = os.path.normcase(path)
@@ -437,6 +488,17 @@ class FolderTile(QFrame):
     def select_paths(self, paths: list[str]) -> None:
         targets = {os.path.normcase(p) for p in paths}
         if not targets:
+            return
+        if self.view_mode == "grid" and hasattr(self, "grid_view"):
+            model = self.grid_view.model()
+            selection = self.grid_view.selectionModel()
+            selection.clearSelection()
+            root = self.grid_view.rootIndex()
+            for row in range(model.rowCount(root)):
+                index = model.index(row, 0, root)
+                path = self._model.filePath(self._proxy.mapToSource(index))
+                if os.path.normcase(path) in targets:
+                    selection.select(index, selection.SelectionFlag.Select)
             return
         self.view.clearSelection()
         root = self.view.rootIndex()
@@ -509,7 +571,7 @@ class FolderTile(QFrame):
             self.empty_label.setText("没有匹配的项目")
             self._stack.setCurrentIndex(1)
         else:
-            self._stack.setCurrentIndex(0)
+            self._stack.setCurrentIndex(2 if self.view_mode == "grid" else 0)
 
     def _update_status(self, *_args) -> None:
         try:
@@ -548,6 +610,19 @@ class FolderTile(QFrame):
     def _show_background_menu(self, pos: QPoint) -> None:
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
+
+    def _batch_rename(self, paths: list[str]) -> None:
+        from batch_rename import BatchRenameDialog
+
+        dialog = BatchRenameDialog(paths, self.window())
+        if dialog.exec() != BatchRenameDialog.DialogCode.Accepted:
+            return
+        done, errors = dialog.apply()
+        self.refresh()
+        if errors:
+            self.notice.emit(f"重命名 {done} 项，{len(errors)} 项失败：" + "；".join(errors[:2]))
+        else:
+            self.notice.emit(f"已重命名 {done} 项")
 
     def _open_with(self, path: str) -> None:
         owner = 0
@@ -591,6 +666,10 @@ class FolderTile(QFrame):
             copy_path_action = QAction("复制路径", menu)
             copy_path_action.triggered.connect(lambda: QApplication.clipboard().setText(first))
             menu.addAction(open_action)
+            if len(paths) > 1:
+                rename_action = QAction(f"批量重命名 {len(paths)} 项…", menu)
+                rename_action.triggered.connect(lambda: self._batch_rename(paths))
+                menu.addAction(rename_action)
             if not is_dir:
                 openas_action = QAction("打开方式…", menu)
                 openas_action.triggered.connect(lambda: self._open_with(first))
