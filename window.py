@@ -1247,6 +1247,14 @@ class MainWindow(QMainWindow):
             self.undo_last()
             event.accept()
             return
+        if ctrl and shift and key == Qt.Key.Key_C:
+            tile = self._active_tile()
+            paths = tile.selected_paths() if tile else []
+            if paths:
+                QApplication.clipboard().setText("\n".join(paths))
+                self.status.showMessage(f"已复制 {len(paths)} 条路径", 2500)
+            event.accept()
+            return
         if ctrl and shift and key == Qt.Key.Key_V:
             self.add_from_clipboard()
             event.accept()

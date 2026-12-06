@@ -268,6 +268,7 @@
 | `Delete` | 删除到回收站 |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | 复制 / 剪切 / 粘贴 |
 | `Ctrl+A` | 全选 |
+| `Ctrl+Shift+C` | 复制选中项的完整路径（多选每行一条） |
 | `Alt+Enter` | 属性 |
 | `Ctrl+Shift+V` | 从剪贴板批量添加文件夹路径 |
 
