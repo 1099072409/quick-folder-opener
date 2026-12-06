@@ -1508,6 +1508,8 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
+        tools_menu.addAction("按规则整理当前文件夹…", self.open_organize_dialog)
+        tools_menu.addAction("计划同步…", self.open_schedule_dialog)
         tools_menu.addAction("传输任务…", self.open_task_panel)
         pause_label = "继续传输队列" if self.transfer_queue.paused else "暂停传输队列"
         tools_menu.addAction(pause_label, self.toggle_transfer_pause)
@@ -1876,6 +1878,22 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.raise_()
 
+    def open_organize_dialog(self) -> None:
+        from organize import OrganizeDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        dialog = OrganizeDialog(tile.current_path, self)
+        dialog.exec()
+        tile.refresh()
+
+    def open_schedule_dialog(self) -> None:
+        from scheduler import SyncScheduleDialog
+
+        SyncScheduleDialog(self).exec()
+
     def open_checksum_for_selection(self) -> None:
         from checksum_dialog import ChecksumDialog
 
@@ -1972,6 +1990,14 @@ class MainWindow(QMainWindow):
                 except (RuntimeError, AttributeError):
                     continue
 
+    def _add_to_jump_list(self, path: str) -> None:
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SHAddToRecentDocs(3, ctypes.c_wchar_p(path))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _remember_recent(self, path: str) -> None:
         key = os.path.normcase(path)
         self._recent_paths = [
@@ -1979,6 +2005,7 @@ class MainWindow(QMainWindow):
         ]
         self._recent_paths.insert(0, path)
         del self._recent_paths[60:]
+        self._add_to_jump_list(path)
         self._update_completions()
 
     def open_search_dialog(self, tile=None) -> None:

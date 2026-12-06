@@ -824,6 +824,57 @@ class FolderTile(QFrame):
         viewer = ImageViewer(images, start, self.window())
         viewer.exec()
 
+    def _create_shortcut(self, paths: list[str]) -> None:
+        import filetools
+
+        created = 0
+        for path in paths:
+            link = filetools.shortcut_name(path, self.current_path)
+            if filetools.create_shortcut(path, link):
+                created += 1
+        self.refresh()
+        self.notice.emit(f"已创建 {created} 个快捷方式" if created else "创建快捷方式失败")
+
+    def _create_link(self, paths: list[str], hard: bool) -> None:
+        import filetools
+
+        created = 0
+        for path in paths:
+            base = os.path.basename(path.rstrip("\\/"))
+            target = os.path.join(self.current_path, f"{base} - {'硬链接' if hard else '联接'}")
+            index = 1
+            while os.path.exists(target):
+                target = os.path.join(
+                    self.current_path,
+                    f"{base} - {'硬链接' if hard else '联接'} ({index})",
+                )
+                index += 1
+            ok = filetools.create_hardlink(path, target) if hard else filetools.create_junction(path, target)
+            if ok:
+                created += 1
+        self.refresh()
+        self.notice.emit(f"已创建 {created} 个链接" if created else "创建链接失败（可能跨盘或不支持）")
+
+    def _edit_meta(self, paths: list[str]) -> None:
+        from meta_dialog import MetaDialog
+
+        dialog = MetaDialog(paths, self.window())
+        if dialog.exec() == MetaDialog.DialogCode.Accepted:
+            self.refresh()
+            self.notice.emit(f"已更新 {len(paths)} 项的时间戳/属性")
+
+    def _mount_iso(self, path: str) -> None:
+        import filetools
+
+        ok = filetools.mount_iso(path)
+        self.notice.emit("已挂载 ISO" if ok else "挂载失败（需要管理员或系统不支持）")
+
+    def _unmount_iso(self, path: str) -> None:
+        import filetools
+
+        ok = filetools.unmount_iso(path)
+        self.notice.emit("已卸载 ISO" if ok else "卸载失败")
+
     def _checksum(self, paths: list[str]) -> None:
         from checksum_dialog import ChecksumDialog
 
@@ -944,6 +995,27 @@ class FolderTile(QFrame):
                 viewer_action = QAction("用内置查看器打开", menu)
                 viewer_action.triggered.connect(lambda: self.open_viewer(first))
                 menu.addAction(viewer_action)
+            tools_sub = menu.addMenu("更多操作")
+            shortcut_action = QAction("创建快捷方式（.lnk）", tools_sub)
+            shortcut_action.triggered.connect(lambda: self._create_shortcut(paths))
+            tools_sub.addAction(shortcut_action)
+            link_action = QAction("创建硬链接", tools_sub)
+            link_action.triggered.connect(lambda: self._create_link(paths, hard=True))
+            tools_sub.addAction(link_action)
+            if is_dir:
+                junction_action = QAction("创建目录联接（Junction）", tools_sub)
+                junction_action.triggered.connect(lambda: self._create_link(paths, hard=False))
+                tools_sub.addAction(junction_action)
+            meta_action = QAction("时间戳与属性…", tools_sub)
+            meta_action.triggered.connect(lambda: self._edit_meta(paths))
+            tools_sub.addAction(meta_action)
+            if not is_dir and first.lower().endswith(".iso"):
+                mount_action = QAction("挂载 ISO", tools_sub)
+                mount_action.triggered.connect(lambda: self._mount_iso(first))
+                tools_sub.addAction(mount_action)
+                unmount_action = QAction("卸载 ISO", tools_sub)
+                unmount_action.triggered.connect(lambda: self._unmount_iso(first))
+                tools_sub.addAction(unmount_action)
             checksum_action = QAction("计算校验值（SHA256）…", menu)
             checksum_action.triggered.connect(lambda: self._checksum(paths))
             menu.addAction(checksum_action)

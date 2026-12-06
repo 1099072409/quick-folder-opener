@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import os
+import time
 import threading
 
 from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
@@ -177,7 +178,12 @@ class PaneDropFilter(QObject):
             return
         self._progress.setMaximum(max(1, total))
         self._progress.setValue(done)
-        self._progress.setLabelText(f"已处理 {done}/{total} 项…")
+        elapsed = max(0.001, time.time() - getattr(self, "_started_at", time.time()))
+        speed = done / elapsed
+        remain = (total - done) / speed if speed > 0 else 0
+        self._progress.setLabelText(
+            f"已处理 {done}/{total} 项 · {speed:.1f} 项/秒 · 剩余约 {remain:.0f} 秒"
+        )
 
     def _start_transfer(
         self,
@@ -234,6 +240,7 @@ class PaneDropFilter(QObject):
         self._progress.setMinimumDuration(250)
         self._progress.setAutoClose(False)
         self._progress.setAutoReset(False)
+        self._started_at = time.time()
         self._progress.canceled.connect(self._cancel_transfer)
         self._progress.show()
 

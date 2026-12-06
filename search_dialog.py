@@ -11,6 +11,7 @@ import time
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -103,13 +104,29 @@ class _ScanWorker(QObject):
     batch = Signal(list)
     finished = Signal(int, bool)  # (扫描条目数, 是否被上限截断)
 
-    def __init__(self, root: str, keyword: str, notes: dict | None = None) -> None:
+    def __init__(self, root: str, keyword: str, notes: dict | None = None,
+                 content: bool = False) -> None:
         super().__init__()
         self.root = root
         self.notes = notes or {}
+        self.content = content
         self.spec = parse_query(keyword)
         self.keyword = keyword.lower()
         self._stop = False
+
+    def _content_matches(self, path: str) -> bool:
+        import filetools
+
+        if os.path.isdir(path):
+            return False
+        keywords = self.spec["keywords"]
+        if not keywords:
+            return False
+        text = filetools.extract_text(path)
+        if not text:
+            return False
+        lowered = text.lower()
+        return all(keyword in lowered for keyword in keywords)
 
     def _name_ok(self, name: str) -> bool:
         lowered = name.lower()
@@ -148,14 +165,20 @@ class _ScanWorker(QObject):
                                 keyword in note.lower() for keyword in self.spec["keywords"]
                             )
                     if not note_hit and not self._name_ok(name):
-                        continue
+                        # 开了内容搜索就不能按文件名提前筛掉
+                        if not (self.content and not os.path.isdir(full)):
+                            continue
                     try:
                         stat = os.stat(full)
                         size = stat.st_size
                         mtime = stat.st_mtime
                     except OSError:
                         size, mtime = 0, 0.0
-                    if not note_hit and not matches_spec(self.spec, name, size, mtime):
+                    spec_hit = matches_spec(self.spec, name, size, mtime)
+                    content_hit = False
+                    if not spec_hit and self.content and not note_hit:
+                        content_hit = self._content_matches(full)
+                    if not spec_hit and not note_hit and not content_hit:
                         continue
                     is_dir = os.path.isdir(full)
                     matches.append((name, current, size, mtime, is_dir))
@@ -207,6 +230,9 @@ class SearchDialog(QDialog):
         top.addWidget(self.input, 1)
         layout.addLayout(top)
 
+        self.content_check = QCheckBox("同时搜索文件内容（txt/docx/xlsx/pdf，较慢）", self)
+        layout.addWidget(self.content_check)
+
         self.info = QLabel("范围：" + self.root, self)
         self.info.setObjectName("Hint")
         layout.addWidget(self.info)
@@ -245,7 +271,7 @@ class SearchDialog(QDialog):
         self.info.setText(f"搜索中…　范围：{self.root}")
 
         self._thread = QThread(self)
-        self._worker = _ScanWorker(self.root, keyword, self.notes)
+        self._worker = _ScanWorker(self.root, keyword, self.notes, self.content_check.isChecked())
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.batch.connect(self._append)
