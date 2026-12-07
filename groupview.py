@@ -327,14 +327,11 @@ class GroupView(QWidget):
         menu = QMenu(self)
         if path:
             act_open = menu.addAction("打开")
-            act_reveal = menu.addAction("在资源管理器中显示")
             act_group = menu.addAction("用这个文件夹开新分组") if os.path.isdir(path) else None
             act_copy = menu.addAction("复制路径")
             chosen = menu.exec(self.tree.viewport().mapToGlobal(pos))
             if chosen is act_open:
                 self.openPath.emit(path)
-            elif chosen is act_reveal:
-                _reveal(path)
             elif act_group is not None and chosen is act_group:
                 self.newGroupRequested.emit(path)
             elif chosen is act_copy:
@@ -354,15 +351,3 @@ class GroupView(QWidget):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(420, 320)
-
-
-def _reveal(path: str) -> None:
-    try:
-        import subprocess
-
-        if os.path.isdir(path):
-            os.startfile(path)  # noqa: S606
-        else:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
-    except Exception:  # noqa: BLE001
-        pass

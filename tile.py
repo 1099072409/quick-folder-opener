@@ -1420,7 +1420,7 @@ class FolderTile(QFrame):
         except Exception:  # noqa: BLE001
             owner = 0
         if not shellops.open_with_dialog(path, owner):
-            self.notice.emit("打不开「打开方式」对话框，可以改用「在资源管理器中显示」")
+            self.notice.emit("打不开「打开方式」对话框，可以改用「在资源管理器中打开此目录」")
 
     def _extract(self, archive: str, dest: str) -> None:
         process = shellops.start_extract(archive, dest, self)
@@ -1450,8 +1450,6 @@ class FolderTile(QFrame):
             is_dir = os.path.isdir(first)
             open_action = QAction("打开" if is_dir else "用默认程序打开", menu)
             open_action.triggered.connect(lambda: open_with_default(first))
-            reveal_action = QAction("在资源管理器中显示", menu)
-            reveal_action.triggered.connect(lambda: open_in_explorer(first))
             copy_path_action = QAction("复制路径", menu)
             copy_path_action.triggered.connect(lambda: QApplication.clipboard().setText(first))
             menu.addAction(open_action)
@@ -1535,7 +1533,6 @@ class FolderTile(QFrame):
                 )
                 menu.addAction(extract_here)
                 menu.addAction(extract_sub)
-            menu.addAction(reveal_action)
             menu.addAction(copy_path_action)
             menu.addSeparator()
             for label, operation in (
@@ -1572,6 +1569,7 @@ class FolderTile(QFrame):
 
         for label, slot in (
             ("刷新　F5", self.refresh),
+            ("在资源管理器中打开此目录", lambda: open_in_explorer(self.current_path)),
             ("复制当前目录路径", lambda: QApplication.clipboard().setText(self.current_path)),
             ("清除筛选", self.clear_filters),
         ):
