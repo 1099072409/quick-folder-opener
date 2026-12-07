@@ -1522,7 +1522,7 @@ class MainWindow(QMainWindow):
         self._run_file_op(operation)
 
     def _move_paths_to(self, paths: list[str], target: str) -> None:
-        """拖到面包屑上：直接移动到那一级。"""
+        """拖到地址栏上：直接移动到这张卡片正在看的目录。"""
         if not paths or not os.path.isdir(target):
             return
         if os.path.normcase(target) in {os.path.normcase(os.path.dirname(p)) for p in paths}:

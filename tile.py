@@ -1572,7 +1572,6 @@ class FolderTile(QFrame):
 
         for label, slot in (
             ("刷新　F5", self.refresh),
-            ("在资源管理器中打开此目录", lambda: open_in_explorer(self.current_path)),
             ("复制当前目录路径", lambda: QApplication.clipboard().setText(self.current_path)),
             ("清除筛选", self.clear_filters),
         ):
