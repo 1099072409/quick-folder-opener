@@ -131,15 +131,63 @@ class TransferCancelled(Exception):
     """用户取消了复制/移动。"""
 
 
+CONFLICT_POLICIES = (
+    ("rename", "自动改名（保留两者）"),
+    ("overwrite", "覆盖目标"),
+    ("skip", "跳过同名项"),
+    ("ask", "每次询问"),
+)
+
+
+def _remove_target(path: str) -> None:
+    """覆盖前清掉目标。目录要整棵删，否则 shutil.move 会搬进目录里面。"""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=False)
+    elif os.path.exists(path):
+        os.remove(path)
+
+
+def find_conflicts(paths: list[str], directory: str) -> list[str]:
+    """返回会和目标目录重名的项目名（给"每次询问"提前弹窗用）。"""
+    names: list[str] = []
+    for source in paths or []:
+        if not source or not os.path.exists(source):
+            continue
+        name = os.path.basename(source)
+        plain = os.path.join(directory, name)
+        if os.path.normcase(plain) == os.path.normcase(source):
+            continue
+        if os.path.exists(plain):
+            names.append(name)
+    return names
+
+
 def paste_paths(
     paths: list[str],
     directory: str,
     cut: bool = False,
     should_cancel=None,
     on_item=None,
+    conflict: str = "rename",
 ) -> dict:
-    """把剪贴板里的项目复制/移动到目标目录，返回计数与旧→新映射。"""
-    result = {"copied": 0, "moved": 0, "errors": [], "mapping": {}, "cancelled": False}
+    """把剪贴板里的项目复制/移动到目标目录，返回计数与旧→新映射。
+
+    conflict 决定同名时怎么办：
+      rename（默认）→ 自动加 (1)(2) 保留两者
+      overwrite     → 先删目标再写
+      skip          → 这一项直接跳过
+    """
+    result = {
+        "copied": 0,
+        "moved": 0,
+        "skipped": 0,
+        "overwritten": 0,
+        "errors": [],
+        "mapping": {},
+        "cancelled": False,
+    }
+    if conflict not in ("rename", "overwrite", "skip"):
+        conflict = "rename"
 
     def cancelled() -> bool:
         return bool(should_cancel and should_cancel())
@@ -168,9 +216,28 @@ def paste_paths(
         if os.path.isdir(source) and _is_inside(directory, source):
             result["errors"].append(f"{os.path.basename(source)}：不能放进它自己或它的子目录")
             continue
-        destination = ""
-        try:
+
+        plain = os.path.join(directory, os.path.basename(source))
+        overwrite = False
+        if os.path.normcase(plain) == os.path.normcase(source):
+            # 源和目标就是同一个东西，任何策略都不该动手
+            continue
+        if not os.path.exists(plain):
+            destination = plain
+        elif conflict == "skip":
+            result["skipped"] += 1
+            continue
+        elif conflict == "overwrite":
+            destination = plain
+            overwrite = True
+        else:
             destination = unique_destination(directory, source)
+
+        try:
+            if overwrite:
+                if cancelled():
+                    raise TransferCancelled()
+                _remove_target(plain)
             if cut:
                 if cancelled():
                     raise TransferCancelled()
@@ -182,13 +249,17 @@ def paste_paths(
             else:
                 copy_file(source, destination)
                 result["copied"] += 1
+            if overwrite:
+                result["overwritten"] += 1
             result["mapping"][source] = destination
         except TransferCancelled:
             result["cancelled"] = True
-            _remove_partial(destination)
+            if not overwrite:
+                _remove_partial(destination)
             break
         except Exception as exc:
-            _remove_partial(destination)
+            if not overwrite:
+                _remove_partial(destination)
             result["errors"].append(f"{os.path.basename(source)}：{exc}")
     return result
 

@@ -2,3 +2,5 @@ PySide6-Essentials==6.8.1
 Send2Trash==2.2.0
 pypdfium2>=4.30
 pillow>=10.0
+pypinyin>=0.51
+imageio-ffmpeg>=0.5

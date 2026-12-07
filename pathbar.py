@@ -34,10 +34,38 @@ class PathEdit(QLineEdit):
 MAX_CRUMBS = 2
 
 
+class CrumbButton(QToolButton):
+    """路径段。除了点，还能接住拖过来的文件——拖到哪一级就搬到哪一级。"""
+
+    dropped = Signal(list)
+
+    def __init__(self, text: str, full_path: str, parent=None) -> None:
+        super().__init__(parent)
+        self.full_path = full_path
+        self.setText(text)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self.dropped.emit(paths)
+
+
 class PathBar(QFrame):
     navigateRequested = Signal(str)
     invalidPath = Signal(str)
     activated = Signal()
+    moveRequested = Signal(list, str)   # (要搬的路径, 目标目录)
+    treeRequested = Signal()            # 展开目录树
 
     def __init__(self, path: str, parent=None) -> None:
         super().__init__(parent)
@@ -52,6 +80,16 @@ class PathBar(QFrame):
         self.icon.setPixmap(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon).pixmap(14, 14)
         )
+
+        # 目录树：比"退回上一级再进另一个"快
+        self.tree_btn = QToolButton(self)
+        self.tree_btn.setObjectName("Crumb")
+        self.tree_btn.setText("▾")
+        self.tree_btn.setToolTip("展开目录树，直接跳到任意层级")
+        self.tree_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tree_btn.setAutoRaise(True)
+        self.tree_btn.setFixedWidth(16)
+        self.tree_btn.clicked.connect(lambda _checked=False: self.treeRequested.emit())
         self.edit = PathEdit(self)
         self.edit.setObjectName("PathEdit")
         self.edit.setReadOnly(False)
@@ -73,6 +111,7 @@ class PathBar(QFrame):
         self.edit.installEventFilter(self)
 
         row.addWidget(self.icon)
+        row.addWidget(self.tree_btn)
         row.addWidget(self.crumbs, 1)
         row.addWidget(self.edit, 1)
         self.setFixedHeight(24)
@@ -151,14 +190,16 @@ class PathBar(QFrame):
                 sep = QLabel("›", self.crumbs)
                 sep.setObjectName("CrumbSep")
                 self.crumb_row.addWidget(sep)
-            button = QToolButton(self.crumbs)
-            button.setObjectName("Crumb")
             display = name if len(name) <= 16 else name[:7] + "…" + name[-6:]
-            button.setText(display)
-            button.setToolTip(full)
+            button = CrumbButton(display, full, self.crumbs)
+            button.setObjectName("Crumb")
+            button.setToolTip(f"{full}\n把文件拖到这里 = 移动到这一级")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoRaise(True)
             button.clicked.connect(lambda _c=False, p=full: self.navigateRequested.emit(p))
+            button.dropped.connect(
+                lambda paths, target=full: self.moveRequested.emit(list(paths), target)
+            )
             self.crumb_row.addWidget(button)
         self.crumb_row.addStretch(1)
 
@@ -194,6 +235,13 @@ class PathBar(QFrame):
             self._revert()
             return
         path = os.path.expanduser(text)
+        if not os.path.isdir(path):
+            # 别名：dl → 下载，dl/2026 → 下载下的 2026
+            import aliases
+
+            resolved = aliases.resolve(text)
+            if resolved:
+                path = resolved
         if os.path.isdir(path):
             self.navigateRequested.emit(path)
             self.edit.clearFocus()

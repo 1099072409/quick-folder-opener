@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 import backup
+import backupdata
 
 
 def _human_size(size: int) -> str:
@@ -62,6 +64,7 @@ class BackupDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 12)
         layout.setSpacing(10)
+        layout.addWidget(self._build_scope_box())
         layout.addWidget(self._build_local_box(), 3)
         layout.addWidget(self._build_online_box(), 2)
 
@@ -78,6 +81,58 @@ class BackupDialog(QDialog):
 
         self._refresh_list()
         self._load_settings()
+
+    # ------------------------------------------------------------ 备份内容
+    def _build_scope_box(self) -> QGroupBox:
+        """勾选"哪些算设置"。默认按 catalog 的 default，勾选结果会记住。"""
+        box = QGroupBox("备份内容（勾选的才会打包）", self)
+        outer = QVBoxLayout(box)
+        outer.setSpacing(4)
+
+        saved = self.settings.get("scope")
+        keys = saved if isinstance(saved, list) and saved else backupdata.default_keys()
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(2)
+        self.scope_boxes: dict[str, QCheckBox] = {}
+        for index, entry in enumerate(backupdata.describe(keys)):
+            check = QCheckBox(entry["label"], box)
+            check.setChecked(entry["checked"])
+            detail = entry["desc"]
+            if not entry["exists"]:
+                detail += "（当前还没有这个文件）"
+            elif entry["size"]:
+                detail += f"　{_human_size(entry['size'])}"
+            check.setToolTip(detail)
+            check.stateChanged.connect(lambda _s: self._update_buttons())
+            self.scope_boxes[entry["key"]] = check
+            grid.addWidget(check, index // 3, index % 3)
+        outer.addLayout(grid)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        for label, value in (("全选", True), ("只选默认", None)):
+            btn = QPushButton(label, box)
+            btn.clicked.connect(lambda _c=False, v=value: self._set_scope(v))
+            row.addWidget(btn)
+        tip = QLabel("缓存类（缩略图、目录大小）能自动重建，一般不用备份", box)
+        tip.setObjectName("TileStatus")
+        row.addWidget(tip, 1)
+        outer.addLayout(row)
+        return box
+
+    def _set_scope(self, value) -> None:
+        for key, check in self.scope_boxes.items():
+            if value is None:
+                entry = backupdata.item(key)
+                check.setChecked(bool(entry and entry["default"]))
+            else:
+                check.setChecked(bool(value))
+        self._update_buttons()
+
+    def selected_keys(self) -> list[str]:
+        return [key for key, check in getattr(self, "scope_boxes", {}).items() if check.isChecked()]
 
     # ------------------------------------------------------------ 本地
     def _build_local_box(self) -> QGroupBox:
@@ -181,38 +236,53 @@ class BackupDialog(QDialog):
         self.delete_btn.setEnabled(has_selection)
 
     def do_backup(self) -> None:
+        keys = self.selected_keys()
+        if not keys:
+            QMessageBox.information(self, "备份", "至少勾一项内容")
+            return
         backup.save_settings(self.collect_settings())
         try:
-            path = backup.local_backup("manual")
+            path = backup.local_backup("manual", keys)
         except OSError as exc:
             QMessageBox.warning(self, "备份", f"写不进备份目录：{exc}")
             return
         if path is None:
-            QMessageBox.warning(self, "备份", "还没有可备份的会话（先打开几个文件夹）")
+            QMessageBox.warning(self, "备份", "勾选的内容都还不存在，没什么可备份的")
             return
         backup.prune(self.keep_spin.value())
         self._refresh_list()
-        self._say(f"已备份到 {path}")
+        size = _human_size(path.stat().st_size) if path.exists() else ""
+        self._say(f"已备份 {len(keys)} 类设置（{size}）→ {path}")
 
     def do_restore(self) -> None:
         path = self._selected_path()
         if path is None:
             return
+        available = backupdata.keys_in(path)
+        chosen = [key for key in self.selected_keys() if key in available] or available
+        names = "、".join(
+            (backupdata.item(key) or {}).get("label", key) for key in chosen
+        )
         answer = QMessageBox.question(
             self,
             "恢复备份",
-            f"用「{path.name}」覆盖当前会话？\n当前状态会先自动备份一份。",
+            f"用「{path.name}」恢复这些内容：\n\n{names}\n\n"
+            "当前数据会先整体另存一份（zip），恢复后重启程序生效。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        if backup.restore(path):
-            self.restored = True
-            self._refresh_list()
-            self._say("已恢复，重启程序后生效（当前状态已另存一份）")
-        else:
-            QMessageBox.warning(self, "恢复备份", "这个备份文件读不到")
+        result = backup.restore(path, chosen)
+        if not result.get("restored"):
+            QMessageBox.warning(self, "恢复备份", "这个备份文件读不到，或里面没有可恢复的内容")
+            return
+        self.restored = True
+        self._refresh_list()
+        done = len(result["restored"])
+        skipped = len(result.get("skipped") or [])
+        safety = "，当前数据已另存" if result.get("safety") else ""
+        self._say(f"已恢复 {done} 类设置" + (f"（{skipped} 类跳过）" if skipped else "") + safety)
 
     def do_delete(self) -> None:
         path = self._selected_path()
@@ -237,20 +307,20 @@ class BackupDialog(QDialog):
     def do_export(self) -> None:
         target, _ = QFileDialog.getSaveFileName(
             self,
-            "导出当前会话",
-            str(Path.home() / "quickfolders-state.json"),
-            "JSON (*.json)",
+            "导出所有设置",
+            str(Path.home() / "quickfolders-settings.zip"),
+            "ZIP (*.zip)",
         )
         if not target:
             return
-        if backup.export_to(target):
+        if backup.export_to(target, self.selected_keys() or None):
             self._say(f"已导出到 {target}")
         else:
             QMessageBox.warning(self, "导出", "还没有可导出的会话")
 
     def do_import(self) -> None:
         source, _ = QFileDialog.getOpenFileName(
-            self, "从文件恢复", str(Path.home()), "JSON (*.json)"
+            self, "从文件恢复", str(Path.home()), "备份包 (*.zip *.json)"
         )
         if not source:
             return
@@ -263,10 +333,11 @@ class BackupDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        if backup.import_from(source):
+        result = backup.import_from(source, self.selected_keys() or None)
+        if result.get("restored"):
             self.restored = True
             self._refresh_list()
-            self._say("已导入，重启程序后生效")
+            self._say(f"已导入 {len(result['restored'])} 类设置，重启程序后生效")
         else:
             QMessageBox.warning(self, "导入", "这个文件读不到")
 
@@ -355,11 +426,12 @@ class BackupDialog(QDialog):
     def do_upload(self) -> None:
         if not self._online_ready():
             return
-        if not backup.local_backup("manual"):
-            QMessageBox.warning(self, "上传", "还没有可上传的会话")
+        local = backup.local_backup("manual", self.selected_keys() or None)
+        if not local:
+            QMessageBox.warning(self, "上传", "勾选的内容都还不存在，没什么可上传的")
             return
         try:
-            size = self._busy(lambda: self._client().upload(store_state_file()))
+            size = self._busy(lambda: self._client().upload(local))
         except backup.WebDavError as exc:
             QMessageBox.warning(self, "上传到云端", str(exc))
             return
@@ -379,7 +451,7 @@ class BackupDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        temp = backup.backup_dir() / "cloud-download.json"
+        temp = backup.backup_dir() / "cloud-download.zip"
         temp.parent.mkdir(parents=True, exist_ok=True)
         try:
             found = self._busy(lambda: self._client().download(temp))
@@ -389,10 +461,11 @@ class BackupDialog(QDialog):
         if not found:
             QMessageBox.information(self, "从云端恢复", "云端还没有备份文件")
             return
-        if backup.restore(temp):
+        result = backup.restore(temp)
+        if result.get("restored"):
             self.restored = True
             self._refresh_list()
-            self._say("已从云端恢复，重启程序后生效")
+            self._say(f"已从云端恢复 {len(result['restored'])} 类设置，重启程序后生效")
         else:
             QMessageBox.warning(self, "从云端恢复", "下载的文件读不到")
 
@@ -415,6 +488,7 @@ class BackupDialog(QDialog):
             "auto_local": self.auto_local.isChecked(),
             "auto_upload": self.auto_upload.isChecked(),
             "keep": self.keep_spin.value(),
+            "scope": self.selected_keys(),
             "webdav": {
                 "url": self.url_edit.text().strip(),
                 "user": self.user_edit.text().strip(),

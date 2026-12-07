@@ -48,6 +48,14 @@ class TrayIcon(QSystemTrayIcon):
         self.setContextMenu(menu)
         self.activated.connect(self._on_activated)
 
+    def notify(self, title: str, message: str, msec: int = 4000) -> None:
+        """冒个气泡。没显示托盘图标时先挂上，否则气泡不会出现。"""
+        if not self.isVisible():
+            self.show()
+        self.showMessage(
+            title, message, QSystemTrayIcon.MessageIcon.Information, msec
+        )
+
     def _show(self) -> None:
         self.window.showNormal()
         self.window.show()

@@ -5,15 +5,19 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import icons
 from archive_view import ArchiveView, looks_like_archive
+from groupview import GroupView
 from image_viewer import ImageViewer, is_image
 from preview import PreviewController
 from sizestat import SizeWorker, human_size
 from tagging import TagDelegate
 from thumbgrid import ThumbCache, ThumbDelegate
+from typeahead import TypeAhead
+from watch import DirWatcher
 import shellops
 from fileops import format_size, selected_summary
 from pathbar import PathBar
@@ -32,6 +36,7 @@ from PySide6.QtWidgets import (
     QListView,
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QFileSystemModel,
     QFrame,
     QHeaderView,
@@ -89,7 +94,12 @@ def dir_display_name(path: str) -> str:
 
 
 class FileSortProxy(QSortFilterProxyModel):
-    """目录永远在前，组内按名称/修改日期排序。"""
+    """目录永远在前，组内按名称/修改日期排序。
+
+    顺带承担两件事（都在 `data()` 里，避免再套一层代理）：
+    - 目录行的大小列：走后台统计的缓存，没算完显示「…」
+    - 新文件高亮：外部改动后被监控标出来的项，用强调底色画几秒
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -99,9 +109,69 @@ class FileSortProxy(QSortFilterProxyModel):
         self._tag_spec = None
         self._tags: dict = {}
         self._model_ref = None
+        self._new_paths: set[str] = set()
+        self._show_size = True
         self.setDynamicSortFilter(True)
         self.setFilterKeyColumn(0)
         self.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+    # ---------------------------------------------------------------- 目录大小
+    def set_show_size(self, enabled: bool) -> None:
+        self._show_size = bool(enabled)
+        self.invalidate()
+
+    def set_new_paths(self, paths: set[str]) -> None:
+        self._new_paths = {os.path.normcase(p) for p in paths}
+        if self.rowCount():
+            top = self.index(0, 0)
+            bottom = self.index(self.rowCount() - 1, 3)
+            self.dataChanged.emit(top, bottom)
+
+    def _link_mark(self, path: str) -> str:
+        cache = self.__dict__.setdefault("_link_cache", {})
+        if path not in cache:
+            try:
+                import linkscan
+
+                cache[path] = linkscan.link_kind(path)
+            except Exception:  # noqa: BLE001
+                cache[path] = ""
+        return cache[path]
+
+    def clear_link_cache(self) -> None:
+        self._link_cache = {}
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):  # noqa: N802
+        if index.isValid() and index.column() == 0 and role == Qt.ItemDataRole.DisplayRole:
+            src = self.mapToSource(index)
+            path = self.sourceModel().filePath(src) if src.isValid() else ""
+            if path and self._link_mark(path):
+                return "↪ " + str(super().data(index, role))
+        if index.isValid() and self._new_paths:
+            if role == Qt.ItemDataRole.BackgroundRole and index.column() == 0:
+                src = self.mapToSource(index)
+                path = self.sourceModel().filePath(src) if src.isValid() else ""
+                if path and os.path.normcase(path) in self._new_paths:
+                    from PySide6.QtGui import QColor
+
+                    return QColor(120, 150, 60, 70)
+        if (
+            self._show_size
+            and index.isValid()
+            and index.column() == 1
+            and role == Qt.ItemDataRole.DisplayRole
+        ):
+            src = self.mapToSource(index)
+            model = self.sourceModel()
+            if src.isValid() and model.isDir(src):
+                import foldersize
+
+                cached = foldersize.get_cache().lookup(model.filePath(src))
+                if cached is None:
+                    return "…"
+                size, count = cached
+                return f"{format_size(size)} · {count} 项"
+        return super().data(index, role)
 
     def bind_model(self, model) -> None:
         """记住源模型，用于按路径查标签。"""
@@ -148,6 +218,7 @@ class FolderTile(QFrame):
     openGroupRequested = Signal(str)   # 中键：在新组里打开该文件夹
     viewModeChanged = Signal(object, str)
     notice = Signal(str)
+    navigated = Signal(str, str)   # (新路径, 旧路径)，联动导航用
 
     def __init__(
         self,
@@ -173,9 +244,27 @@ class FolderTile(QFrame):
         self._proxy.set_sort(sort_key, sort_desc)
         self._history: list[str] = [self.root_path]
         self._hist_index = 0
-        self.view_mode = view_mode if view_mode in ("list", "details") else "list"
+        self.view_mode = (
+            view_mode if view_mode in ("list", "details", "grid", "group") else "list"
+        )
         self.sort_key = sort_key
         self.sort_desc = sort_desc
+        self.locked = False
+        self._new_paths: set[str] = set()
+
+        # 外部改动监听：别处动了这个目录，自己刷新并闪一下新增项
+        self._watcher = DirWatcher(self)
+        self._watcher.changed.connect(self._on_external_change)
+        self._new_timer = QTimer(self)
+        self._new_timer.setSingleShot(True)
+        self._new_timer.setInterval(6000)
+        self._new_timer.timeout.connect(self._clear_new_marks)
+
+        # 目录大小算完就重画这一格（只关心自己目录下的）
+        import foldersize
+
+        self._size_cache = foldersize.get_cache()
+        self._size_cache.ready.connect(self._on_size_ready)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 8)
@@ -283,6 +372,14 @@ class FolderTile(QFrame):
                 hidden.hide()
 
         head.addWidget(self.path_bar, 1)
+        self.lock_btn = QToolButton(self)
+        self.lock_btn.setObjectName("TileBtn")
+        self.lock_btn.setText("🔓")
+        self.lock_btn.setToolTip("上锁：删除 / 重命名 / 移动前要先解锁（防手滑）")
+        self.lock_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lock_btn.setFixedSize(22, 22)
+        self.lock_btn.clicked.connect(self.toggle_lock)
+        head.addWidget(self.lock_btn)
         head.addWidget(self.view_btn)
         head.addWidget(self.more_btn)
 
@@ -294,6 +391,36 @@ class FolderTile(QFrame):
         self.filter_edit.setFixedHeight(26)
         self.filter_edit.setMaximumWidth(280)
         self.filter_edit.textChanged.connect(self._on_filter_changed)
+
+        # ---------- 快筛条：一键只看某类 ----------
+        self.quick_filter = "all"
+        self.quick_bar = QWidget(self)
+        self.quick_bar.setObjectName("QuickBar")
+        quick_row = QHBoxLayout(self.quick_bar)
+        quick_row.setContentsMargins(0, 0, 0, 0)
+        quick_row.setSpacing(4)
+        self._quick_group = QButtonGroup(self)
+        self._quick_group.setExclusive(True)
+        for kind, label, tip in (
+            ("all", "全部", "不筛"),
+            ("dir", "文件夹", "只看文件夹"),
+            ("file", "文件", "只看文件"),
+            ("today", "今天", "只看今天改过的"),
+            ("week", "7 天", "只看最近 7 天改过的"),
+            ("big", ">10M", "只看大于 10MB 的文件"),
+        ):
+            chip = QToolButton(self.quick_bar)
+            chip.setObjectName("Chip")
+            chip.setText(label)
+            chip.setToolTip(tip)
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setChecked(kind == "all")
+            chip.clicked.connect(lambda _checked=False, k=kind: self._set_quick_filter(k))
+            self._quick_group.addButton(chip)
+            quick_row.addWidget(chip)
+        quick_row.addStretch(1)
+        self._quick_group.buttonClicked.connect(self._on_quick_clicked)
 
         # ---------- 文件列表（QTreeView 同时承担列表/详情） ----------
         self.view = QTableView(self)
@@ -362,6 +489,7 @@ class FolderTile(QFrame):
         self.grid_view.setFrameShape(QFrame.Shape.NoFrame)
         self.grid_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid_view.setItemDelegate(ThumbDelegate(self, self._thumb_cache))
+        self._thumb_cache.ready.connect(self.grid_view.viewport().update)
         self.grid_view.doubleClicked.connect(self._on_item_activated)
         self.grid_view.clicked.connect(lambda _idx: self.activated.emit(self))
         self.grid_view.customContextMenuRequested.connect(self._show_item_menu)
@@ -377,6 +505,12 @@ class FolderTile(QFrame):
         self.archive_view = ArchiveView(self)
         self._stack.addWidget(self.archive_view)
 
+        # ---------- 分组视图（按类型/日期/首字母/大小分堆） ----------
+        self.group_view = GroupView(self)
+        self.group_view.openPath.connect(self._open_grouped_path)
+        self.group_view.newGroupRequested.connect(self.openGroupRequested.emit)
+        self._stack.addWidget(self.group_view)
+
         # ---------- 卡片底部状态栏 ----------
         self.status_label = QLabel("0 项", self)
         self.status_label.setObjectName("TileStatus")
@@ -388,12 +522,19 @@ class FolderTile(QFrame):
         root.addWidget(header)
         root.addWidget(self.note_label)
         root.addWidget(self.filter_edit)
+        root.addWidget(self.quick_bar)
         root.addWidget(self._stack_host, 1)
         root.addWidget(self.status_label)
 
         for widget in (header, self.path_bar, self.status_label):
             widget.installEventFilter(self)
         self.view.viewport().installEventFilter(self)
+        self.view.installEventFilter(self)
+        if hasattr(self, "grid_view"):
+            self.grid_view.installEventFilter(self)
+        self._typeahead = TypeAhead()
+        self._ta_index: list[tuple[str, str, str, int]] | None = None
+        self._ta_path = ""
 
         self._model.directoryLoaded.connect(self._on_directory_loaded)
         self._model.rowsInserted.connect(self._on_rows_changed)
@@ -450,6 +591,54 @@ class FolderTile(QFrame):
     def _emit_close(self) -> None:
         self.closeRequested.emit(self)
 
+    # ------------------------------------------------------------------ 锁
+    def toggle_lock(self) -> None:
+        self.set_locked(not self.locked)
+
+    def set_locked(self, locked: bool) -> None:
+        self.locked = bool(locked)
+        if hasattr(self, "lock_btn"):
+            self.lock_btn.setText("🔒" if self.locked else "🔓")
+            self.lock_btn.setToolTip(
+                "已上锁：删除 / 重命名 / 移动前要先解锁（点一下解锁）"
+                if self.locked
+                else "上锁：删除 / 重命名 / 移动前要先解锁（防手滑）"
+            )
+        self.setProperty("locked", self.locked)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.notice.emit("这张卡片已上锁" if self.locked else "这张卡片已解锁")
+
+    def ensure_unlocked(self, action: str = "操作") -> bool:
+        if not self.locked:
+            return True
+        self.notice.emit(f"卡片已上锁，先点 🔒 解锁再{action}")
+        return False
+
+    # ------------------------------------------------------------------ 外部改动
+    def _on_external_change(self, added: set) -> None:
+        paths = {os.path.join(self.current_path, name) for name in added}
+        self.refresh()
+        if paths:
+            self._new_paths |= paths
+            self._proxy.set_new_paths(self._new_paths)
+            self._new_timer.start()
+            self.notice.emit(f"外部改动：新增 {len(paths)} 项")
+
+    def _clear_new_marks(self) -> None:
+        if not self._new_paths:
+            return
+        self._new_paths.clear()
+        self._proxy.set_new_paths(set())
+
+    def _on_size_ready(self, path: str) -> None:
+        if os.path.normcase(os.path.dirname(path)) == os.path.normcase(self.current_path):
+            self.view.viewport().update()
+
+    def set_show_folder_size(self, enabled: bool) -> None:
+        """目录行要不要显示递归大小（算大小要遍历磁盘，可整体关掉）。"""
+        self._proxy.set_show_size(enabled)
+
     def set_active(self, active: bool) -> None:
         if self.property("active") == active:
             return
@@ -459,6 +648,9 @@ class FolderTile(QFrame):
         self.update()
 
     def eventFilter(self, obj, event):  # noqa: N802
+        if obj in (self.view, getattr(self, "grid_view", None)) and event.type() == event.Type.KeyPress:
+            if self._typeahead_key(event):
+                return True
         if event.type() == event.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self.activated.emit(self)
         if obj is self.view.viewport():
@@ -475,6 +667,66 @@ class FolderTile(QFrame):
                     self.go_up()
                     return True
         return super().eventFilter(obj, event)
+
+    # ------------------------------------------------------------------ 敲字跳转
+    def _build_ta_index(self) -> list[tuple[str, str, str, int]]:
+        """把当前目录的名字 + 拼音首字母建成索引，只在目录或行数变化时重建。"""
+        import typeahead as ta
+
+        root = self.view.rootIndex()
+        count = self._proxy.rowCount(root)
+        if (
+            self._ta_index is not None
+            and self._ta_path == self.current_path
+            and getattr(self, "_ta_count", -1) == count
+        ):
+            return self._ta_index
+        entries: list[tuple[str, str, str, int]] = []
+        for row in range(min(count, 20000)):
+            index = self._proxy.index(row, 0, root)
+            name = self._model.fileName(self._proxy.mapToSource(index))
+            if not name:
+                continue
+            entries.append((name.lower(), ta.initials(os.path.splitext(name)[0]), "", row))
+        self._ta_index = entries
+        self._ta_path = self.current_path
+        self._ta_count = count
+        return entries
+
+    def _typeahead_key(self, event) -> bool:
+        """焦点在列表上时敲字母/汉字直接跳。返回 True 表示这次按键被吃掉。"""
+        import typeahead as ta
+
+        text = event.text()
+        if not text or len(text) != 1 or not text.isprintable() or text == " ":
+            return False
+        blocked = (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        if event.modifiers() & blocked:
+            return False
+
+        buffer = self._typeahead.push(text)
+        hit = None
+        for low, ini, full, row in self._build_ta_index():
+            if ta.matches(buffer, low, ini, full):
+                hit = row
+                break
+        if hit is None:
+            return True
+
+        root = self.view.rootIndex()
+        index = self._proxy.index(hit, 0, root)
+        if index.isValid():
+            self.view.setCurrentIndex(index)
+            self.view.selectRow(hit)
+            self.view.scrollTo(index)
+        if hasattr(self, "grid_view") and self.view_mode == "grid":
+            self.grid_view.setCurrentIndex(index)
+            self.grid_view.scrollTo(index)
+        return True
 
     # ------------------------------------------------------------------ 占用统计
     def _start_size_scan(self) -> None:
@@ -499,6 +751,46 @@ class FolderTile(QFrame):
         self._size_files = files
         self._size_truncated = truncated
         self._update_status()
+        self._check_size_alert(total, files)
+
+    def _check_size_alert(self, total: int, files: int) -> None:
+        """目录超过警戒线：底部状态变色 + 提示一次。"""
+        window = self.window()
+        rules = getattr(window, "size_alerts", None)
+        if not isinstance(rules, dict) or not rules:
+            return
+        rule = rules.get(os.path.normcase(os.path.normpath(self.current_path)))
+        if not rule:
+            return
+        over = []
+        if rule.get("bytes") and total > rule["bytes"]:
+            over.append(f"大小 {human_size(total)} 已超过 {human_size(int(rule['bytes']))}")
+        if rule.get("items") and files > rule["items"]:
+            over.append(f"文件数 {files} 已超过 {rule['items']}")
+        if not over:
+            if self.status_label.property("alert"):
+                self.status_label.setProperty("alert", False)
+                self.status_label.setStyleSheet("")
+            return
+        if not self.status_label.property("alert"):
+            self.status_label.setProperty("alert", True)
+            accent = self._accent_color()
+            self.status_label.setStyleSheet(f"color: {accent}; font-weight: 600;")
+            self.notice.emit("⚠ " + "，".join(over))
+            notifier = getattr(window, "notify", None)
+            if callable(notifier) and not self.window().isActiveWindow():
+                notifier("大小警戒线", f"{os.path.basename(self.current_path)}：" + "，".join(over))
+
+    def _accent_color(self) -> str:
+        window = self.window()
+        state = getattr(window, "_state", {}) or {}
+        try:
+            import theme
+
+            spec = theme.PALETTE_MAP.get(state.get("style", ""), {}) or {}
+            return spec.get("acc") or "#e0a030"
+        except Exception:  # noqa: BLE001
+            return "#e0a030"
 
     def schedule_size_scan(self) -> None:
         self._size_timer.start()
@@ -515,12 +807,28 @@ class FolderTile(QFrame):
         self.columns = dict(columns)
         self._apply_view_mode()
 
+    def _page_index(self) -> int:
+        """当前视图模式对应的栈页号：0 列表/详情，2 缩略图，4 分组。"""
+        if self.view_mode == "grid":
+            return 2
+        if self.view_mode == "group":
+            return 4
+        return 0
+
     def _apply_view_mode(self) -> None:
         details = self.view_mode == "details"
         grid = self.view_mode == "grid"
+        group = self.view_mode == "group"
         if hasattr(self, "grid_view"):
             self.grid_view.setRootIndex(self.view.rootIndex())
             self.grid_view.setVisible(grid)
+        if group:
+            self._header.setVisible(False)
+            self.view_btn.setIcon(icons.list_icon())
+            self.view_btn.setToolTip("当前：分组视图（点击切列表）")
+            self.group_view.set_path(self.current_path)
+            self._stack.setCurrentIndex(4)
+            return
         if grid:
             self._header.setVisible(False)
             self.view_btn.setToolTip("当前：缩略图（点击切换）")
@@ -535,16 +843,32 @@ class FolderTile(QFrame):
         self.view_btn.setToolTip(
             "当前：详情视图（点击切列表）" if details else "当前：列表视图（点击切详情）"
         )
+        if self._model.index(self.current_path).isValid():
+            self._update_empty_hint()
+        else:
+            self._stack.setCurrentIndex(0)
 
     def set_view_mode(self, mode: str) -> None:
-        self.view_mode = mode if mode in ("list", "details", "grid") else "list"
+        self.view_mode = mode if mode in ("list", "details", "grid", "group") else "list"
         self._apply_view_mode()
 
     def toggle_view(self) -> None:
-        order = ["list", "details", "grid"]
+        order = ["list", "details", "grid", "group"]
         index = order.index(self.view_mode) if self.view_mode in order else 0
         self.set_view_mode(order[(index + 1) % len(order)])
         self.viewModeChanged.emit(self, self.view_mode)
+
+    def _open_grouped_path(self, path: str) -> None:
+        if not path:
+            return
+        if os.path.isdir(path):
+            self.navigate(path)
+        elif looks_like_archive(path) and self.enter_archive(path):
+            return
+        elif is_image(path):
+            self.open_viewer(path)
+        else:
+            open_with_default(path)
 
     def _remember_columns(self, *_args) -> None:
         window = self.window()
@@ -579,10 +903,14 @@ class FolderTile(QFrame):
         target = normalize_dir(path)
         if not os.path.isdir(target):
             return
+        previous = self.current_path
         index = self._model.index(target)
         if not index.isValid():
             return
         self.current_path = target
+        if getattr(self, "_watcher", None) is not None:
+            self._watcher.watch(target)
+            self._clear_new_marks()
         self.view.setRootIndex(self._proxy.mapFromSource(index))
         if hasattr(self, "grid_view"):
             self.grid_view.setRootIndex(self._proxy.mapFromSource(index))
@@ -596,6 +924,10 @@ class FolderTile(QFrame):
                 self._history.append(target)
             self._hist_index = len(self._history) - 1
         self._update_header()
+        if previous and os.path.normcase(previous) != os.path.normcase(target):
+            self.navigated.emit(target, previous)
+        if self.view_mode == "group":
+            self.group_view.set_path(target)
         self._empty_timer.start()
         self._filter_timer.start()
         self.pathChanged.emit(self)
@@ -612,6 +944,29 @@ class FolderTile(QFrame):
             self._hist_index += 1
             self.navigate(self._history[self._hist_index], record=False)
 
+    def jump_sibling(self, step: int) -> None:
+        """在同一个父目录的兄弟文件夹之间跳（step=±1）。"""
+        current = os.path.normpath(self.current_path)
+        parent = os.path.dirname(current)
+        if not parent or parent == current:
+            return
+        try:
+            names = sorted(
+                name
+                for name in os.listdir(parent)
+                if os.path.isdir(os.path.join(parent, name))
+            )
+        except OSError:
+            return
+        here = os.path.basename(current)
+        if here not in names:
+            return
+        index = names.index(here) + step
+        if 0 <= index < len(names):
+            self.navigate(os.path.join(parent, names[index]))
+        else:
+            self.notice.emit("已经是这个目录下最边上的文件夹了")
+
     def go_up(self) -> None:
         parent = os.path.dirname(self.current_path.rstrip("\\/"))
         if parent and parent != self.current_path:
@@ -619,8 +974,13 @@ class FolderTile(QFrame):
 
     def refresh(self) -> None:
         self.schedule_size_scan()
+        if getattr(self, "_watcher", None) is not None:
+            self._watcher.watch(self.current_path)
+        self._proxy.clear_link_cache()
         self._model.setRootPath(self.current_path)
         self.view.setRootIndex(self._proxy.mapFromSource(self._model.index(self.current_path)))
+        if self.view_mode == "group":
+            self.group_view.refresh()
         self._empty_timer.start()
         self._filter_timer.start()
 
@@ -637,6 +997,8 @@ class FolderTile(QFrame):
     def selected_paths(self) -> list[str]:
         paths: list[str] = []
         seen: set[str] = set()
+        if self.view_mode == "group":
+            return self.group_view.paths()
         if self.view_mode == "grid" and hasattr(self, "grid_view"):
             for index in self.grid_view.selectionModel().selectedIndexes():
                 if index.column() != 0:
@@ -698,6 +1060,58 @@ class FolderTile(QFrame):
     def _on_filter_changed(self, _text: str) -> None:
         self._filter_timer.start()
 
+    def _on_quick_clicked(self, _button) -> None:
+        self._apply_filter()
+
+    def set_only_paths(self, paths: list[str]) -> None:
+        """只显示这些路径（快照对比后「只看变化」用）。"""
+        self._only_paths = {os.path.normcase(os.path.normpath(p)) for p in paths}
+        self._apply_filter()
+
+    def clear_only_paths(self) -> None:
+        if getattr(self, "_only_paths", None):
+            self._only_paths = set()
+            self._apply_filter()
+
+    def clear_filters(self) -> None:
+        """一键清空：文字筛选 + 快筛 + 只显示指定项。"""
+        self._only_paths = set()
+        self.filter_edit.clear()
+        self.quick_filter = "all"
+        for button in self._quick_group.buttons():
+            button.setChecked(button.text() == "全部")
+        self._apply_filter()
+
+    def _set_quick_filter(self, kind: str) -> None:
+        self.quick_filter = kind if kind in ("all", "dir", "file", "today", "week", "big") else "all"
+        for button in self._quick_group.buttons():
+            button.setChecked(button.text() == {
+                "all": "全部", "dir": "文件夹", "file": "文件",
+                "today": "今天", "week": "7 天", "big": ">10M",
+            }[self.quick_filter])
+        self._apply_filter()
+
+    def _quick_hides(self, index: QModelIndex) -> bool:
+        """快筛条件：返回 True 表示这一行要藏起来。"""
+        kind = getattr(self, "quick_filter", "all")
+        if kind == "all":
+            return False
+        source = self._proxy.mapToSource(index)
+        is_dir = self._model.isDir(source)
+        if kind == "dir":
+            return not is_dir
+        if kind == "file":
+            return is_dir
+        info = self._model.fileInfo(source)
+        if kind == "big":
+            return is_dir or info.size() < 10 * 1024 * 1024
+        stamp = info.lastModified().toSecsSinceEpoch()
+        if kind == "today":
+            return time.localtime(stamp)[:3] != time.localtime()[:3]
+        if kind == "week":
+            return time.time() - stamp > 7 * 86400
+        return False
+
     def _apply_filter(self) -> None:
         """名称/标签过滤：逐行 setRowHidden。无过滤条件时直接跳过整轮循环。"""
         text = self.filter_edit.text().strip().lower()
@@ -706,7 +1120,9 @@ class FolderTile(QFrame):
             rows = self._proxy.rowCount(root)
         except Exception:  # noqa: BLE001
             return
-        if not text and not self.tag_filter:
+        quick = getattr(self, "quick_filter", "all")
+        only = getattr(self, "_only_paths", set())
+        if not text and not self.tag_filter and quick == "all" and not only:
             if getattr(self, "_rows_hidden", False):
                 for row in range(rows):
                     self.view.setRowHidden(row, False)
@@ -724,6 +1140,11 @@ class FolderTile(QFrame):
             index = self._proxy.index(row, 0, root)
             name = str(index.data() or "").lower()
             hidden = bool(text) and text not in name
+            if not hidden:
+                hidden = self._quick_hides(index)
+            if not hidden and only:
+                path = self._model.filePath(self._proxy.mapToSource(index))
+                hidden = os.path.normcase(path) not in only
             if not hidden and self.tag_filter:
                 path = self._model.filePath(self._proxy.mapToSource(index))
                 spec = tags.get(tagging.norm(path), {}) if path else {}
@@ -765,6 +1186,9 @@ class FolderTile(QFrame):
         return max(0, total - hidden)
 
     def _update_empty_hint(self) -> None:
+        if self.view_mode == "group":
+            self._stack.setCurrentIndex(4)
+            return
         try:
             rows = self._visible_row_count()
             total = self._source_row_count()
@@ -777,7 +1201,7 @@ class FolderTile(QFrame):
             self.empty_label.setText("没有匹配的项目")
             self._stack.setCurrentIndex(1)
         else:
-            self._stack.setCurrentIndex(2 if self.view_mode == "grid" else 0)
+            self._stack.setCurrentIndex(self._page_index())
 
     def _update_status(self, *_args) -> None:
         try:
@@ -806,7 +1230,7 @@ class FolderTile(QFrame):
 
     def exit_archive(self) -> None:
         self._archive_path = ""
-        self._stack.setCurrentIndex(2 if self.view_mode == "grid" else 0)
+        self._stack.setCurrentIndex(self._page_index())
         self._update_status()
 
     def _on_item_activated(self, index: QModelIndex) -> None:
@@ -837,6 +1261,11 @@ class FolderTile(QFrame):
     def _show_background_menu(self, pos: QPoint) -> None:
         self.activated.emit(self)
         self._show_menu(self.mapToGlobal(pos), [])
+
+    def open_hex(self, path: str) -> None:
+        from hexview import HexViewDialog
+
+        HexViewDialog(path, self.window()).exec()
 
     def open_viewer(self, path: str) -> None:
         """打开查看器，左右键可在同目录的图片间翻页。"""
@@ -929,21 +1358,6 @@ class FolderTile(QFrame):
         ok = filetools.unmount_iso(path)
         self.notice.emit("已卸载 ISO" if ok else "卸载失败")
 
-    def _diff(self, paths: list[str]) -> None:
-        from diff_dialog import DiffDialog
-
-        DiffDialog(paths[0], paths[1], self.window()).exec()
-
-    def _checksum(self, paths: list[str]) -> None:
-        from checksum_dialog import ChecksumDialog
-
-        ChecksumDialog(paths, self.window()).exec()
-
-    def _image_batch(self, paths: list[str]) -> None:
-        from image_batch import ImageBatchDialog
-
-        ImageBatchDialog(paths, self.window()).exec()
-
     def _apply_tag(self, paths: list[str], color=None, star=None) -> None:
         window = self.window()
         if hasattr(window, "set_tag"):
@@ -982,6 +1396,13 @@ class FolderTile(QFrame):
         ]
         done, errors = dialog.apply()
         window = self.window()
+        if done:
+            try:
+                import audit
+
+                audit.record("重命名", [p for p, _n in pairs[:done]], detail="批量重命名")
+            except Exception:  # noqa: BLE001
+                pass
         if done and pairs and hasattr(window, "undo_stack"):
             import undo
 
@@ -1054,13 +1475,18 @@ class FolderTile(QFrame):
                 viewer_action = QAction("用内置查看器打开", menu)
                 viewer_action.triggered.connect(lambda: self.open_viewer(first))
                 menu.addAction(viewer_action)
-            if len(paths) == 2 and all(
-                os.path.splitext(p)[1].lower() in (".txt", ".md", ".py", ".json", ".csv", ".log", ".ini", ".xml", ".yml", ".yaml", ".html", ".css", ".js", ".sql")
-                for p in paths
-            ):
-                diff_action = QAction("比较文本差异…", menu)
-                diff_action.triggered.connect(lambda: self._diff(paths))
-                menu.addAction(diff_action)
+            window = self.window()
+            if hasattr(window, "shelf_add"):
+                menu.addAction(
+                    "加入暂存架（先攒着）", lambda: window.shelf_add(list(paths))
+                )
+            if hasattr(window, "copy_or_move_to"):
+                copy_to = QAction("复制到…", menu)
+                copy_to.triggered.connect(lambda: window.copy_or_move_to(paths, False))
+                move_to = QAction("移动到…", menu)
+                move_to.triggered.connect(lambda: window.copy_or_move_to(paths, True))
+                menu.addAction(copy_to)
+                menu.addAction(move_to)
             tools_sub = menu.addMenu("更多操作")
             shortcut_action = QAction("创建快捷方式（.lnk）", tools_sub)
             shortcut_action.triggered.connect(lambda: self._create_shortcut(paths))
@@ -1085,17 +1511,14 @@ class FolderTile(QFrame):
                 unmount_action = QAction("卸载 ISO", tools_sub)
                 unmount_action.triggered.connect(lambda: self._unmount_iso(first))
                 tools_sub.addAction(unmount_action)
-            checksum_action = QAction("计算校验值（SHA256）…", menu)
-            checksum_action.triggered.connect(lambda: self._checksum(paths))
-            menu.addAction(checksum_action)
-            if any(__import__("image_batch").is_image(p) for p in paths):
-                image_action = QAction("批量处理图片…", menu)
-                image_action.triggered.connect(lambda: self._image_batch(paths))
-                menu.addAction(image_action)
             if not is_dir:
                 openas_action = QAction("打开方式…", menu)
                 openas_action.triggered.connect(lambda: self._open_with(first))
                 menu.addAction(openas_action)
+            if not is_dir and len(paths) == 1:
+                hex_action = QAction("十六进制查看…", menu)
+                hex_action.triggered.connect(lambda: self.open_hex(first))
+                menu.addAction(hex_action)
             if not is_dir and looks_like_archive(first):
                 browse_action = QAction("在压缩包内浏览", menu)
                 browse_action.triggered.connect(lambda: self.enter_archive(first))
@@ -1139,15 +1562,44 @@ class FolderTile(QFrame):
                     lambda _checked=False, op=operation: self.operationRequested.emit(op)
                 )
                 menu.addAction(action)
+            window = self.window()
+            if hasattr(window, "open_folder_template"):
+                menu.addAction(
+                    "从模板新建文件夹结构…",
+                    lambda: window.open_folder_template(self.current_path),
+                )
             menu.addSeparator()
 
         for label, slot in (
             ("刷新　F5", self.refresh),
             ("在资源管理器中打开此目录", lambda: open_in_explorer(self.current_path)),
             ("复制当前目录路径", lambda: QApplication.clipboard().setText(self.current_path)),
-            ("清除筛选", self.filter_edit.clear),
+            ("清除筛选", self.clear_filters),
         ):
             menu.addAction(label, slot)
+        menu.addSeparator()
+        view_menu = menu.addMenu("视图")
+        for key, label in (
+            ("list", "列表"),
+            ("details", "详情"),
+            ("grid", "缩略图"),
+            ("group", "分组视图"),
+        ):
+            action = view_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self.view_mode == key)
+            action.triggered.connect(
+                lambda _checked=False, m=key: (
+                    self.set_view_mode(m),
+                    self.viewModeChanged.emit(self, self.view_mode),
+                )
+            )
+        window = self.window()
+        if hasattr(window, "detach_tile"):
+            menu.addSeparator()
+            menu.addAction(
+                "在新窗口打开（可拖到副屏）", lambda: window.detach_tile(self)
+            )
         menu.addSeparator()
         menu.addAction("移除此文件夹", self._emit_close)
         return menu

@@ -29,11 +29,14 @@ class _TransferWorker(QThread):
     done = Signal(object)
     progress = Signal(int, int)  # (已完成项数, 总项数)
 
-    def __init__(self, paths: list[str], target: str, move: bool, parent=None) -> None:
+    def __init__(
+        self, paths: list[str], target: str, move: bool, parent=None, conflict: str = "rename"
+    ) -> None:
         super().__init__(parent)
         self.paths = list(paths)
         self.target = target
         self.move = move
+        self.conflict = conflict
         self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -47,6 +50,7 @@ class _TransferWorker(QThread):
                 cut=self.move,
                 should_cancel=self._cancel_event.is_set,
                 on_item=lambda done, total: self.progress.emit(done, total),
+                conflict=self.conflict,
             )
         except Exception as exc:  # noqa: BLE001
             result = {
@@ -191,7 +195,11 @@ class PaneDropFilter(QObject):
         target: str,
         action: Qt.DropAction,
         clear_clipboard: bool = False,
+        conflict: str = "rename",
     ) -> bool:
+        if getattr(self.tile, "locked", False):
+            self.window.status.showMessage("目标卡片已上锁，先点 🔒 解锁再放文件", 3000)
+            return False
         move = action == Qt.DropAction.MoveAction
         verb = "移动" if move else "复制"
         queue = getattr(self.window, "transfer_queue", None)
@@ -200,14 +208,16 @@ class PaneDropFilter(QObject):
                 f"{verb} {len(paths)} 项",
                 target,
                 len(paths),
-                lambda j: self._launch_transfer(j, paths, target, action, clear_clipboard),
+                lambda j: self._launch_transfer(
+                    j, paths, target, action, clear_clipboard, conflict
+                ),
             )
             position = queue.pending
             tail = f"，前面还有 {position} 个任务" if position else ""
             self.window.status.showMessage(f"已加入传输队列：{job.label}{tail}", 3500)
             self._queue_job = job
             return True
-        return self._launch_transfer(None, paths, target, action, clear_clipboard)
+        return self._launch_transfer(None, paths, target, action, clear_clipboard, conflict)
 
     def _launch_transfer(
         self,
@@ -216,6 +226,7 @@ class PaneDropFilter(QObject):
         target: str,
         action: Qt.DropAction,
         clear_clipboard: bool = False,
+        conflict: str = "rename",
     ) -> bool:
         if self._busy():
             self.window.status.showMessage("上一个文件操作还在进行中，请稍候…", 3000)
@@ -244,7 +255,7 @@ class PaneDropFilter(QObject):
         self._progress.canceled.connect(self._cancel_transfer)
         self._progress.show()
 
-        worker = _TransferWorker(paths, target, move, self.window)
+        worker = _TransferWorker(paths, target, move, self.window, conflict)
         self._task = None
         register = getattr(self.window, "register_transfer", None)
         if callable(register):
@@ -305,6 +316,28 @@ class PaneDropFilter(QObject):
         new_paths = list(mapping.values())
         if new_paths:
             QTimer.singleShot(450, lambda: self._select(new_paths))
+        # 窗口不在前台时冒个气泡，免得用户以为没动静
+        notifier = getattr(self.window, "notify", None)
+        if callable(notifier) and mapping and not self.window.isActiveWindow():
+            verb = "移动" if move else "复制"
+            tail = f"，跳过 {result.get('skipped', 0)} 项" if result.get("skipped") else ""
+            notifier(f"{verb}完成", f"{len(mapping)} 项 → {os.path.basename(target.rstrip(chr(92) + '/')) or target}{tail}")
+        if mapping:
+            try:
+                import audit
+
+                audit.record(
+                    "移动" if move else "复制",
+                    list(mapping.keys()),
+                    detail=(
+                        f"跳过 {result.get('skipped', 0)} 项"
+                        if result.get("skipped")
+                        else ("覆盖 %d 项" % result["overwritten"] if result.get("overwritten") else "")
+                    ),
+                    target=target,
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
         queue = getattr(self.window, "transfer_queue", None)
         if queue is not None and job is not None:

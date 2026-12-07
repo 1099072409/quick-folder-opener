@@ -45,6 +45,10 @@ class UndoStack:
     def peek_label(self) -> str:
         return self._items[-1].label if self._items else ""
 
+    def labels(self) -> list[str]:
+        """最近的在前，给「撤销历史」窗口用。"""
+        return [item.label for item in reversed(self._items)]
+
     def clear(self) -> None:
         self._items.clear()
 

@@ -267,6 +267,101 @@ QTableView#FileView { background: transparent; border: none; }
 QTableView#FileView::item { padding: 2px 4px; border-radius: 4px; color: #dcdcdc; }
 QTableView#FileView::item:hover { background: #2d2d2d; }
 QTableView#FileView::item:selected { background: #2b4a63; color: #ffffff; }
+
+/* ---------- 分组视图 ---------- */
+QWidget#GroupBar { background: transparent; }
+QLabel#GroupSummary { color: #7d7d7d; font-size: 9pt; }
+QTreeWidget#GroupTree { background: transparent; border: none; outline: none; }
+QTreeWidget#GroupTree::item { padding: 3px 2px; color: #dcdcdc; }
+QTreeWidget#GroupTree::item:hover { background: #2d2d2d; }
+QTreeWidget#GroupTree::item:selected { background: #2b4a63; color: #ffffff; }
+QTreeWidget#GroupTree::branch { background: transparent; }
+/* 快筛条 */
+QWidget#QuickBar { background: transparent; }
+QToolButton#Chip {
+    color: #9a9a9a;
+    background: transparent;
+    border: 1px solid #2d2d2d;
+    border-radius: 9px;
+    padding: 1px 9px;
+    font-size: 8.5pt;
+}
+QToolButton#Chip:hover { color: #dcdcdc; border-color: #3d3d3d; }
+QToolButton#Chip:checked {
+    color: #ffffff;
+    background: #2b4a63;
+    border-color: #3b6a8f;
+}
+/* 书签栏 */
+QFrame#BookmarkBar {
+    background: #1b1b1b;
+    border: 1px solid #2d2d2d;
+    border-radius: 6px;
+}
+QLabel#BookmarkTitle { color: #7d7d7d; font-size: 9pt; padding-right: 2px; }
+QToolButton#BookmarkBtn {
+    color: #dcdcdc;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 9pt;
+}
+QToolButton#BookmarkBtn:hover { background: #2d2d2d; border-color: #3a3a3a; }
+QToolButton#BookmarkBtn:pressed { background: #2b4a63; }
+/* 上锁的卡片：描边换成琥珀色，扫一眼就知道这张不能动 */
+QFrame#FolderTile[locked="true"] { border: 2px solid #3b6a8f; }
+QFrame#FolderTile[locked="true"][active="true"] { border: 2px solid #4cc2ff; }
+/* 使用说明窗口 */
+QTreeWidget#HelpTree {
+    background: #1f1f1f;
+    border: none;
+    outline: none;
+    padding: 4px;
+}
+QTreeWidget#HelpTree::item { padding: 4px 2px; color: #dcdcdc; border-radius: 4px; }
+QTreeWidget#HelpTree::item:hover { background: #2d2d2d; }
+QTreeWidget#HelpTree::item:selected { background: #2b4a63; color: #ffffff; }
+QTextBrowser#HelpView {
+    background: #1f1f1f;
+    border: none;
+    color: #dcdcdc;
+    selection-background-color: #2b4a63;
+    selection-color: #ffffff;
+}
+
+/* ---------- 对话框里的表格 ---------- */
+QTableWidget {
+    background: #1f1f1f;
+    alternate-background-color: #242424;
+    border: none;
+    gridline-color: #333333;
+    color: #dcdcdc;
+}
+QTableWidget::item { padding: 3px 6px; color: #dcdcdc; }
+QTableWidget::item:hover { background: #2d2d2d; }
+QTableWidget::item:selected { background: #2b4a63; color: #ffffff; }
+/* 双栏模式：当前栏描边 + 标题变亮，靠动态属性 active 切换 */
+QTableWidget[active="true"] { border: 1px solid #3b6a8f; }
+QLabel#PaneTitle { color: #7d7d7d; font-size: 10pt; font-weight: 600; padding: 1px 4px; }
+QLabel#PaneTitle[active="true"] { color: #ffffff; }
+QLabel#SmartHead { color: #9a9a9a; font-size: 9pt; }
+QComboBox {
+    background: #262626;
+    color: #dcdcdc;
+    border: 1px solid #3a3a3a;
+    border-radius: 5px;
+    padding: 3px 8px;
+}
+QComboBox:hover { border-color: #4a4a4a; }
+QComboBox::drop-down { border: none; width: 18px; }
+QComboBox QAbstractItemView {
+    background: #262626;
+    color: #dcdcdc;
+    border: 1px solid #3a3a3a;
+    selection-background-color: #2b4a63;
+    selection-color: #ffffff;
+}
 QHeaderView::section {
     padding: 7px 12px;
     font-weight: 500;

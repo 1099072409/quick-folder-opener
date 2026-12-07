@@ -8,6 +8,7 @@ from PySide6.QtCore import QByteArray, QDir, QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QDockWidget,
     QFrame,
     QDialog,
     QButtonGroup,
@@ -30,7 +31,9 @@ from PySide6.QtWidgets import (
 
 import autostart
 import backup
+import audit
 import clipboard_win
+import shortcuts
 import fileops
 from backup_dialog import BackupDialog
 from folder_picker import pick_folders
@@ -39,6 +42,7 @@ from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
 import hotkey as hotkey_mod
 import shellmenu
+from infopanel import InfoPanel
 from transfer_queue import TransferQueue
 import store
 import undo
@@ -116,6 +120,13 @@ class MainWindow(QMainWindow):
         self._active = -1
         self.mode = state.get("mode", "tile")
         self.cols_lock = int(state.get("layout_cols", 0) or 0)
+        # 布局模板：auto / cols:N / top1（上一下二）；预设只是给模式起个名字
+        self.layout_mode = str(state.get("layout_mode") or "")
+        if not self.layout_mode:
+            self.layout_mode = f"cols:{self.cols_lock}" if self.cols_lock else "auto"
+        self.layout_presets: list[dict] = [
+            item for item in (state.get("layout_presets") or []) if isinstance(item, dict)
+        ]
         self.groups: list[dict] = normalize_groups(state.get("groups"))
         self.transfer_tasks: list = []  # task_panel.TransferTask
         self.search_history: list[str] = list(state.get("search_history") or [])
@@ -146,6 +157,18 @@ class MainWindow(QMainWindow):
             k: v for k, v in (state.get("tags") or {}).items() if isinstance(v, dict)
         }
         self.favorites = [p for p in (state.get("favorites") or []) if isinstance(p, str)]
+        # 大小警戒线：{normcase 路径: {"bytes": n, "items": n}}
+        self.link_nav = bool(state.get("link_nav", False))
+        self.carousel_on = bool(state.get("carousel_on", False))
+        self.carousel_seconds = int(state.get("carousel_seconds", 60) or 60)
+        self.carousel_mode = str(state.get("carousel_mode") or "refresh")
+        self._carousel_timer = QTimer(self)
+        self._carousel_timer.timeout.connect(self._carousel_tick)
+        self.size_alerts = {
+            str(key): value
+            for key, value in (state.get("size_alerts") or {}).items()
+            if isinstance(value, dict)
+        }
         self._recent_paths = [p for p in (state.get("recent_paths") or []) if isinstance(p, str)]
         self.sync_scroll = bool(state.get("sync_scroll", False))
         self._scroll_memory: dict[str, int] = dict(state.get("scroll_positions") or {})
@@ -153,10 +176,14 @@ class MainWindow(QMainWindow):
         self.sort_key = state.get("sort_key", "name")
         self.sort_desc = bool(state.get("sort_desc", False))
         self.default_view_mode = state.get("view_mode", "list")
+        self._shortcuts: dict[str, QShortcut] = {}
         self._clipboard_paths: list[str] = []
         self._clipboard_cut = False
         self._closed_workspaces: list[dict] = []
         self._shortcut_panel: ShortcutPanel | None = None
+        self._detached: list = []
+        self._shelf = None
+        self._help_dialog = None
         self.min_tile_width = int(state.get("min_tile_width", 340))
         self._max_cols = 1
         self._last_layout_key = None
@@ -184,6 +211,10 @@ class MainWindow(QMainWindow):
         self._reflow_timer.setInterval(40)
         self._reflow_timer.timeout.connect(self._reflow)
 
+        self._snapshot_timer = QTimer(self)
+        self._snapshot_timer.setInterval(3600 * 1000)
+        self._snapshot_timer.timeout.connect(self._auto_snapshot)
+
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(500)
@@ -192,6 +223,9 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_shortcuts()
         self._restore_session()
+        self._refresh_bookmarks()
+        self._refresh_snapshot_timer()
+        self._refresh_carousel_timer()
 
         # 鼠标侧键（4 后退 / 5 前进）走应用级过滤器，卡片视图里任何位置都能触发
         self._mouse_nav = _MouseNavFilter(self)
@@ -324,7 +358,7 @@ class MainWindow(QMainWindow):
         self.settings_menu.aboutToShow.connect(self._rebuild_settings_menu)
         self.settings_btn.setMenu(self.settings_menu)
 
-        self.shortcut_btn = self._tool_button("?", "快捷键说明（鼠标移上去看）")
+        self.shortcut_btn = self._tool_button("?", "点开：使用说明（F1）　悬停：快捷键一览")
         self.shortcut_btn.setFixedSize(24, 26)
         self.shortcut_btn.setCursor(Qt.CursorShape.ArrowCursor)
         self.shortcut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -359,6 +393,17 @@ class MainWindow(QMainWindow):
         bar_layout.addWidget(self.tool_scroll, 1)
         bar_layout.addWidget(self.counter, 0)
 
+        # ---------- 右侧信息栏 ----------
+        self.info_panel = InfoPanel(self)
+        self.info_dock = QDockWidget("信息", self)
+        self.info_dock.setObjectName("InfoDock")
+        self.info_dock.setWidget(self.info_panel)
+        self.info_dock.setAllowedAreas(
+            Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea
+        )
+        self.info_dock.hide()
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
+
         # ---------- 内容区 ----------
         self.stack = QStackedWidget(central)
         self.scroll = QScrollArea(self.stack)
@@ -381,6 +426,14 @@ class MainWindow(QMainWindow):
 
         outer.addWidget(self.tab_strip)
         outer.addWidget(bar)
+
+        # ---------- 书签栏（没有收藏时自动隐藏） ----------
+        from bookmark_bar import BookmarkBar
+
+        self.bookmark_bar = BookmarkBar(central)
+        self.bookmark_bar.openPath.connect(lambda path: self.add_folder(path, activate=True))
+        self.bookmark_bar.removePath.connect(self._remove_bookmark)
+        outer.addWidget(self.bookmark_bar)
         outer.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
@@ -424,34 +477,91 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return page
 
-    def _build_shortcuts(self) -> None:
-        def sc(seq: str, slot) -> None:
-            QShortcut(QKeySequence(seq), self, activated=slot)
+    def _shortcut_targets(self) -> dict:
+        """键位表 → 真正的动作。key 与 shortcuts.DEFAULTS 对应。"""
+        return {
+            "new_group": self.new_group_dialog,
+            "add_folder": self.add_folder_dialog,
+            "reopen_group": self.reopen_last_closed_group,
+            "close_group": self.close_active,
+            "close_all": self.close_all,
+            "next_group": self.next_tab,
+            "prev_group": self.prev_tab,
+            "refresh": self.refresh_active,
+            "refresh_all": self.refresh_all,
+            "search": lambda: self.open_search_dialog(None),
+            "everything": self.open_smart_folders,
+            "palette": self.open_command_palette,
+            "filter": self.focus_active_filter,
+            "address": self.focus_active_address,
+            "back": lambda: self._active_call("go_back"),
+            "forward": lambda: self._active_call("go_forward"),
+            "up": lambda: self._active_call("go_up"),
+            "new_folder": lambda: self._file_shortcut("new_folder"),
+            "properties": lambda: self._file_shortcut("properties"),
+            "info_panel": self.toggle_info_panel,
+            "help": self.open_help,
+            "sibling_prev": lambda: self._active_call("jump_sibling", -1),
+            "sibling_next": lambda: self._active_call("jump_sibling", 1),
+        }
 
-        sc("Ctrl+T", self.new_group_dialog)
-        sc("Ctrl+O", self.add_folder_dialog)
-        sc("Ctrl+Shift+T", self.reopen_last_closed_group)
-        sc("Ctrl+W", self.close_active)
-        sc("Ctrl+R", self.refresh_active)
-        sc("Ctrl+Shift+R", self.refresh_all)
-        sc("Ctrl+Shift+F", lambda: self.open_search_dialog(None))
-        sc("Ctrl+P", self.open_command_palette)
-        sc("Ctrl+Shift+W", self.close_all)
-        sc("Ctrl+Tab", self.next_tab)
-        sc("Ctrl+Shift+Tab", self.prev_tab)
-        sc("Alt+Left", lambda: self._active_call("go_back"))
-        sc("Alt+Right", lambda: self._active_call("go_forward"))
-        sc("Alt+Up", lambda: self._active_call("go_up"))
-        sc("Alt+D", self.focus_active_address)
-        sc("Ctrl+F", self.focus_active_filter)
-        sc("Ctrl+L", self.focus_active_address)
-        sc("F5", self.refresh_active)
-        sc("Ctrl+Shift+N", lambda: self._file_shortcut("new_folder"))
-        sc("Alt+Enter", lambda: self._file_shortcut("properties"))
+    def _build_shortcuts(self) -> None:
+        """按 shortcuts.py 里的表建 QShortcut，用户改过的键位会覆盖默认值。"""
+        mapping = shortcuts.load(self._state)
+        targets = self._shortcut_targets()
+        for key, sequence in mapping.items():
+            action = targets.get(key)
+            if action is None or not sequence:
+                continue
+            try:
+                shortcut = QShortcut(QKeySequence(sequence), self)
+            except Exception:  # noqa: BLE001  非法组合直接跳过
+                continue
+            shortcut.activated.connect(action)
+            self._shortcuts[key] = shortcut
+
+        # 组跳转固定 Ctrl+1…9，不开放修改（改坏了没法用键盘切组）
         for i in range(1, 10):
-            sc(f"Ctrl+{i}", lambda idx=i - 1: self._jump_to(idx))
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{i}"), self)
+            shortcut.activated.connect(lambda idx=i - 1: self._jump_to(idx))
+            self._shortcuts[f"jump_{i}"] = shortcut
+
+    def apply_shortcuts(self, mapping: dict[str, str]) -> None:
+        """保存新键位并立刻生效，不用重启。"""
+        for shortcut in self._shortcuts.values():
+            try:
+                shortcut.setEnabled(False)
+                shortcut.deleteLater()
+            except RuntimeError:
+                pass
+        self._shortcuts.clear()
+        shortcuts.store(self._state, mapping)
+        self._persist_now()
+        self._build_shortcuts()
+        self.status.showMessage("快捷键已更新", 3000)
+
+    def open_shortcuts_dialog(self) -> None:
+        from shortcuts_dialog import ShortcutsDialog
+
+        ShortcutsDialog(self._state, self).exec()
+
+    def open_help(self, topic_id: str | None = None) -> None:
+        """使用说明窗口。非模态，可以一边看一边回主窗口点。"""
+        from helpdialog import HelpDialog
+
+        dialog = getattr(self, "_help_dialog", None)
+        if dialog is None:
+            dialog = HelpDialog(self, topic_id)
+            self._help_dialog = dialog
+        elif topic_id:
+            dialog.show_topic(topic_id)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        dialog.focus_search()
 
     # ================================================================== 组
+    @property
     def _next_group_name(self) -> str:
         existing = {ws.name for ws in self.workspaces}
         index = 1
@@ -524,12 +634,16 @@ class MainWindow(QMainWindow):
         tile.closeRequested.connect(self.remove_tile)
         tile.activated.connect(self._on_tile_activated)
         tile.pathChanged.connect(self._on_tile_path_changed)
-        tile.operationRequested.connect(self._run_file_op)
+        tile.operationRequested.connect(lambda op, t=tile: self._run_file_op(op, t))
+        tile.path_bar.moveRequested.connect(self._move_paths_to)
+        tile.path_bar.treeRequested.connect(lambda t=tile: self.open_dir_tree(t))
+        tile.navigated.connect(lambda new, old, t=tile: self._on_tile_navigated(t, new, old))
         tile.sortRequested.connect(lambda key, desc, t=tile: t.set_sort(key, desc))
         tile.viewModeChanged.connect(self._on_tile_view_mode_changed)
         tile.notice.connect(lambda message: self.status.showMessage(message, 4500))
         tile.searchRequested.connect(self.open_search_dialog)
         tile.openGroupRequested.connect(self._open_in_new_group)
+        tile.view.selectionModel().selectionChanged.connect(lambda *_: self._refresh_info_panel())
         tile.view.verticalScrollBar().valueChanged.connect(
             lambda _value, t=tile: self._on_tile_scrolled(t)
         )
@@ -625,6 +739,7 @@ class MainWindow(QMainWindow):
         self._apply_notes(tile)
         tile.set_visible_columns(self.columns)
         tile.set_thumb_size(self.thumb_size)
+        tile.set_show_folder_size(bool(self._state.get("show_folder_size", True)))
         QTimer.singleShot(700, lambda t=tile: self._restore_scroll(t))
         self._schedule_save()
         if same_count:
@@ -1027,11 +1142,11 @@ class MainWindow(QMainWindow):
             widget = widget.parentWidget()
         return self._active_tile() if fallback else None
 
-    def _active_call(self, method: str) -> None:
+    def _active_call(self, method: str, *args) -> None:
         if self._text_edit_has_focus():
             return
         if 0 <= self._active < len(self.tiles):
-            getattr(self.tiles[self._active], method)()
+            getattr(self.tiles[self._active], method)(*args)
 
     def focus_active_filter(self) -> None:
         if 0 <= self._active < len(self.tiles):
@@ -1042,6 +1157,356 @@ class MainWindow(QMainWindow):
         tile = self._active_tile()
         if tile:
             tile.focus_address()
+
+    def _on_tile_navigated(self, tile, new: str, old: str) -> None:
+        """联动导航：一张卡片进了子目录，下一张跟到同名子目录。"""
+        if not self.link_nav or getattr(self, "_linking", False):
+            return
+        tiles = list(self.tiles)
+        if tile not in tiles:
+            return
+        index = tiles.index(tile)
+        if index + 1 >= len(tiles):
+            return
+        partner = tiles[index + 1]
+        try:
+            rel = os.path.relpath(new, old)
+        except ValueError:
+            return
+        if rel.startswith("..") or os.path.isabs(rel):
+            return
+        candidate = os.path.normpath(os.path.join(partner.current_path, rel))
+        if not os.path.isdir(candidate):
+            return
+        self._linking = True
+        try:
+            partner.navigate(candidate)
+        finally:
+            self._linking = False
+
+    def toggle_link_nav(self, enabled: bool) -> None:
+        self.link_nav = bool(enabled)
+        self._state["link_nav"] = self.link_nav
+        self._persist_now()
+        self.status.showMessage(
+            "联动导航：开（A 进子目录，下一张跟到同名子目录）" if enabled else "联动导航：关",
+            3000,
+        )
+
+    def show_only_paths(self, paths: list[str], root: str = "") -> None:
+        """让某张卡片只显示这些路径（快照对比的「只看变化」）。"""
+        target = None
+        for candidate in self.tiles:
+            if root and os.path.normcase(candidate.current_path) == os.path.normcase(root):
+                target = candidate
+                break
+        if target is None:
+            target = self._active_tile()
+        if target is None:
+            return
+        target.set_only_paths(paths)
+        self.status.showMessage(f"已只显示 {len(paths)} 项，右键「清除筛选」恢复", 4000)
+
+    def open_today_changes(self) -> None:
+        from report_dialogs import TodayDialog
+
+        roots = []
+        for workspace in self.workspaces:
+            for tile in workspace.tiles:
+                roots.append(tile.current_path)
+        TodayDialog(roots, self).exec()
+
+    def open_size_trend(self) -> None:
+        from report_dialogs import SizeTrendDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        SizeTrendDialog(tile.current_path, self).exec()
+
+    def open_export_list(self) -> None:
+        from report_dialogs import ExportListDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        ExportListDialog(tile.current_path, self).exec()
+
+    def open_checkup(self) -> None:
+        from report_dialogs import CheckupDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        CheckupDialog(tile.current_path, self).exec()
+
+    def open_net_place(self) -> None:
+        from netplaces import NetPlaceDialog
+
+        dialog = NetPlaceDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.target:
+            return
+        self.add_folder(dialog.target, activate=True)
+
+    def open_bulk_folders(self) -> None:
+        from bulkfolder import BulkFolderDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        dialog = BulkFolderDialog(tile.current_path, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        tile.refresh()
+        if dialog.created:
+            QTimer.singleShot(400, lambda: self._select_after_refresh(tile, dialog.created))
+        self.status.showMessage(f"已创建 {len(dialog.created)} 个文件夹", 3000)
+
+    def open_dir_tree(self, tile=None) -> None:
+        """地址栏 ▾：弹出目录树，选一个就跳过去。"""
+        from dirpicker import DirTreePopup
+
+        tile = tile or self._active_tile()
+        if tile is None:
+            return
+        popup = DirTreePopup(tile.current_path, self)
+        button = tile.path_bar.tree_btn
+        origin = button.mapToGlobal(button.rect().bottomLeft())
+        popup.move(origin)
+        if popup.exec() == QDialog.DialogCode.Accepted and popup.target:
+            tile.navigate(popup.target)
+
+    def open_undo_history(self) -> None:
+        from undohistory import UndoHistoryDialog
+
+        UndoHistoryDialog(self).exec()
+
+    def open_tile_manager(self) -> None:
+        from tilemanager import TileManagerDialog
+
+        TileManagerDialog(self).exec()
+
+    def open_link_dialog(self) -> None:
+        from linkscan import LinkDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        LinkDialog(tile.current_path, self).exec()
+
+    # ------------------------------------------------------------------ 轮播
+    def toggle_carousel(self, enabled: bool, seconds: int = 0) -> None:
+        """看板轮播：定时刷新所有卡片，或按顺序轮播单页。"""
+        self.carousel_on = bool(enabled)
+        self._state["carousel_on"] = self.carousel_on
+        if seconds:
+            self.carousel_seconds = max(5, int(seconds))
+            self._state["carousel_seconds"] = self.carousel_seconds
+        self._state["carousel_mode"] = self.carousel_mode
+        self._refresh_carousel_timer()
+        self._persist_now()
+        if self.carousel_on:
+            self.status.showMessage(
+                f"轮播已开：每 {self.carousel_seconds} 秒"
+                + ("轮换单页" if self.carousel_mode == "cycle" else "刷新全部卡片"),
+                4000,
+            )
+        else:
+            self.status.showMessage("轮播已关", 2500)
+
+    def _refresh_carousel_timer(self) -> None:
+        if not getattr(self, "_carousel_timer", None):
+            return
+        if self.carousel_on:
+            self._carousel_timer.setInterval(max(5, int(self.carousel_seconds)) * 1000)
+            self._carousel_timer.start()
+        else:
+            self._carousel_timer.stop()
+
+    def _carousel_tick(self) -> None:
+        if self.carousel_mode == "cycle" and len(self.tiles) > 1:
+            if self.mode != "single":
+                self._set_mode("single")
+            self._set_active((self._active + 1) % len(self.tiles))
+        else:
+            self.refresh_all()
+
+    def set_carousel_options(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        seconds, ok = QInputDialog.getInt(
+            self, "轮播间隔", "每隔多少秒：", self.carousel_seconds, 5, 3600, 5
+        )
+        if ok:
+            self.toggle_carousel(self.carousel_on, seconds)
+
+    # ------------------------------------------------------------------ 通知
+    def notify(self, title: str, message: str) -> None:
+        """有托盘就冒气泡，没有就走状态栏——别为了通知强行塞个托盘图标。"""
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            try:
+                tray.notify(title, message)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        self.status.showMessage(f"{title}：{message}", 5000)
+
+    def detach_tile(self, tile=None) -> None:
+        """把一张卡片弹成独立窗口（多屏对照用）。"""
+        from tilewindow import TileWindow
+
+        tile = tile or self._active_tile()
+        if tile is None:
+            return
+        alive = [w for w in getattr(self, "_detached", []) if w.isVisible()]
+        window = TileWindow(
+            tile.current_path,
+            self.model,
+            self,
+            self.sort_key,
+            self.sort_desc,
+            tile.view_mode,
+        )
+        window.show()
+        window.raise_()
+        alive.append(window)
+        self._detached = alive
+        self.status.showMessage("已弹出独立窗口，可拖到另一块屏幕", 3000)
+
+    def open_shelf(self) -> None:
+        """暂存架：只记路径，攒够了统一处理。"""
+        from shelf import ShelfWindow
+
+        if getattr(self, "_shelf", None) is None:
+            self._shelf = ShelfWindow(self)
+        self._shelf.show()
+        self._shelf.raise_()
+        self._shelf.activateWindow()
+
+    def shelf_add(self, paths: list[str]) -> None:
+        self.open_shelf()
+        self._shelf.add(paths)
+        self.status.showMessage(f"已加入暂存架：{len(paths)} 项", 2500)
+
+    def open_size_alert_dialog(self) -> None:
+        """给当前目录设一条大小警戒线。"""
+        from sizealert_dialog import SizeAlertDialog, key as alert_key
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        path = tile.current_path
+        dialog = SizeAlertDialog(path, self.size_alerts.get(alert_key(path)), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.result is None:
+            return
+        result = dialog.result
+        if not result.get("bytes") and not result.get("items"):
+            self.size_alerts.pop(alert_key(path), None)
+            self.status.showMessage("已清除这条警戒线", 2500)
+        else:
+            self.size_alerts[alert_key(path)] = result
+            self.status.showMessage(
+                f"已设警戒线：{path}（超了会提醒）", 3000
+            )
+        self._persist_now()
+        tile.schedule_size_scan()
+
+    def open_fingerprint_dialog(self) -> None:
+        """目录指纹：秒判两个目录是否完全一致。"""
+        from fingerprint_dialog import FingerprintDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        FingerprintDialog(tile.current_path, self).exec()
+
+    def open_folder_dupes(self) -> None:
+        from folderdupes_dialog import FolderDupesDialog
+
+        tile = self._active_tile()
+        root = tile.current_path if tile else os.path.expanduser("~")
+        FolderDupesDialog(root, self).exec()
+
+    def open_snapshot_dialog(self) -> None:
+        """目录时间线：看这个文件夹过去长什么样。"""
+        from snapshot_dialog import SnapshotDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        SnapshotDialog(tile.current_path, self).exec()
+
+    def reveal_in_tile(self, path: str) -> None:
+        """在卡片里定位某个文件（搜索、快照这些窗口都用它跳回来）。"""
+        tile = self._active_tile()
+        if tile is None:
+            return
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        if os.path.isdir(folder):
+            tile.navigate(folder)
+            if not os.path.isdir(path):
+                QTimer.singleShot(320, lambda: tile.select_paths([path]))
+        self.raise_()
+        self.activateWindow()
+
+    def _refresh_snapshot_timer(self) -> None:
+        """有目录勾了「每小时自动快照」就开着定时器，没有就停。"""
+        paths = [p for p in (self._state.get("snapshot_auto") or []) if os.path.isdir(p)]
+        if paths and not self._snapshot_timer.isActive():
+            self._snapshot_timer.start()
+        elif not paths and self._snapshot_timer.isActive():
+            self._snapshot_timer.stop()
+
+    def _auto_snapshot(self) -> None:
+        import snapshot
+
+        paths = [p for p in (self._state.get("snapshot_auto") or []) if os.path.isdir(p)]
+        self._refresh_snapshot_timer()
+        done = 0
+        for path in paths:
+            _record, target = snapshot.take(path)
+            if target:
+                done += 1
+        if done:
+            self.status.showMessage(f"自动快照：{done} 个目录已记录", 4000)
+
+    def open_folder_template(self, root: str | None = None) -> None:
+        """按模板建目录骨架。root 为空时用当前卡片。"""
+        from foldertemplate_dialog import FolderTemplateDialog
+
+        tile = self._active_tile()
+        base = root or (tile.current_path if tile else "")
+        if not base or not os.path.isdir(base):
+            self.status.showMessage("先打开一个文件夹", 2500)
+            return
+        dialog = FolderTemplateDialog(base, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if tile is not None:
+            tile.refresh()
+            if dialog.created:
+                QTimer.singleShot(400, lambda: self._select_after_refresh(tile, dialog.created))
+        self.status.showMessage(f"已创建 {len(dialog.created)} 个目录", 3000)
+
+    def _set_show_folder_size(self, enabled: bool) -> None:
+        """全局开关：目录行显示递归大小（走后台缓存，关掉就不触发统计）。"""
+        self._state["show_folder_size"] = bool(enabled)
+        for tile in self.tiles:
+            tile.set_show_folder_size(bool(enabled))
+        self._persist_now()
+        self.status.showMessage(
+            "目录大小：显示（后台统计，算过的会缓存）" if enabled else "目录大小：不显示",
+            3000,
+        )
 
     def _active_tile(self) -> FolderTile | None:
         if 0 <= self._active < len(self.tiles):
@@ -1056,15 +1521,114 @@ class MainWindow(QMainWindow):
             return
         self._run_file_op(operation)
 
-    def _run_file_op(self, operation: str) -> None:
+    def _move_paths_to(self, paths: list[str], target: str) -> None:
+        """拖到面包屑上：直接移动到那一级。"""
+        if not paths or not os.path.isdir(target):
+            return
+        if os.path.normcase(target) in {os.path.normcase(os.path.dirname(p)) for p in paths}:
+            self.status.showMessage("目标就是这些文件现在所在的目录", 2500)
+            return
+        policy = self._resolve_conflict(paths, target)
+        if policy is None:
+            return
         tile = self._active_tile()
+        drop_filter = getattr(tile, "_dnd_filter", None) if tile else None
+        if drop_filter is not None:
+            drop_filter._start_transfer(paths, target, Qt.DropAction.MoveAction, conflict=policy)
+        else:
+            import fileops
+
+            fileops.paste_paths(paths, target, cut=True, conflict=policy)
+            if tile is not None:
+                tile.refresh()
+        self.status.showMessage(f"已移动到 {target}", 3000)
+
+    def copy_or_move_to(self, paths: list[str], move: bool) -> None:
+        """「复制到…/移动到…」：先选目录，再走统一的传输通道。"""
+        from moveto import MoveToDialog
+
+        if not paths:
+            self.status.showMessage("先选中要处理的项目", 2500)
+            return
+        recent = list(self._state.get("recent_targets") or [])
+        dialog = MoveToDialog(paths, recent, move, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.target:
+            return
+        target = dialog.target
+        if os.path.normcase(target) in {os.path.normcase(os.path.dirname(p)) for p in paths}:
+            self.status.showMessage("目标就是这些文件当前所在的目录", 3000)
+            return
+        policy = self._resolve_conflict(paths, target)
+        if policy is None:
+            return
+        tile = self._active_tile()
+        drop_filter = getattr(tile, "_dnd_filter", None) if tile else None
+        if drop_filter is not None:
+            drop_filter._start_transfer(
+                paths,
+                target,
+                Qt.DropAction.MoveAction if move else Qt.DropAction.CopyAction,
+                conflict=policy,
+            )
+        else:
+            fileops.paste_paths(paths, target, cut=move, conflict=policy)
+            if tile:
+                tile.refresh()
+        recent = [target] + [p for p in recent if os.path.normcase(p) != os.path.normcase(target)]
+        self._state["recent_targets"] = recent[:12]
+        self._persist_now()
+
+    def _resolve_conflict(self, paths: list[str], target: str) -> str | None:
+        """决定同名项怎么处理。返回策略；用户取消返回 None。"""
+        policy = self._state.get("conflict_policy", "ask")
+        if policy not in ("rename", "overwrite", "skip", "ask"):
+            policy = "ask"
+        if policy != "ask":
+            return policy
+        names = fileops.find_conflicts(paths, target)
+        if not names:
+            return "rename"
+        from conflict_dialog import ConflictDialog
+
+        dialog = ConflictDialog(names, target, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        if dialog.remember:
+            self._state["conflict_policy"] = dialog.policy
+            self._persist_now()
+            self.status.showMessage(
+                "已记住同名处理方式，可在 文件 → 同名文件处理 里改回来", 5000
+            )
+        return dialog.policy
+
+    def _set_conflict_policy(self, policy: str) -> None:
+        self._state["conflict_policy"] = policy
+        self._persist_now()
+        label = dict(fileops.CONFLICT_POLICIES).get(policy, policy)
+        self.status.showMessage(f"同名文件处理：{label}", 3000)
+
+    _LOCKED_VERBS = {
+        "new_folder": "新建文件夹",
+        "rename": "重命名",
+        "delete": "删除",
+        "cut": "剪切",
+        "paste": "粘贴",
+        "properties": "改属性",
+    }
+
+    def _run_file_op(self, operation: str, tile=None) -> None:
+        tile = tile or self._active_tile()
         if tile is None:
             self.status.showMessage("先打开一个文件夹", 3000)
+            return
+        verb = self._LOCKED_VERBS.get(operation)
+        if verb and hasattr(tile, "ensure_unlocked") and not tile.ensure_unlocked(verb):
             return
         paths = tile.selected_paths()
         try:
             if operation == "new_folder":
                 new_path = fileops.new_folder(tile.current_path)
+                audit.record("新建", [new_path], target=tile.current_path)
                 self.undo_stack.push(undo.new_folder_action(new_path))
                 tile.refresh()
                 QTimer.singleShot(400, lambda: self._select_after_refresh(tile, [new_path]))
@@ -1084,6 +1648,7 @@ class MainWindow(QMainWindow):
                 if not ok:
                     return
                 new_path = fileops.rename_item(old_path, new_name)
+                audit.record("重命名", [old_path], detail=f"→ {os.path.basename(new_path)}")
                 self.undo_stack.push(undo.rename_action(old_path, new_path))
                 tile.refresh()
                 QTimer.singleShot(400, lambda: self._select_after_refresh(tile, [new_path]))
@@ -1103,6 +1668,7 @@ class MainWindow(QMainWindow):
                 if confirm != QMessageBox.StandardButton.Yes:
                     return
                 fileops.move_to_trash(paths)
+                audit.record("删除", paths, detail="移至回收站")
                 tile.refresh()
                 self.status.showMessage(f"已将 {len(paths)} 个项目移至回收站", 3500)
 
@@ -1147,6 +1713,9 @@ class MainWindow(QMainWindow):
                     paths = existing
                     cut = self._clipboard_cut
                 drop_filter = getattr(tile, "_dnd_filter", None)
+                policy = self._resolve_conflict(paths, tile.current_path)
+                if policy is None:
+                    return
                 if drop_filter is not None:
                     # 复用拖拽的后台传输：大文件夹不会卡界面，带进度与取消
                     started = drop_filter._start_transfer(
@@ -1154,6 +1723,7 @@ class MainWindow(QMainWindow):
                         tile.current_path,
                         Qt.DropAction.MoveAction if cut else Qt.DropAction.CopyAction,
                         clear_clipboard=from_system and cut,
+                        conflict=policy,
                     )
                     if not started:
                         return
@@ -1161,7 +1731,20 @@ class MainWindow(QMainWindow):
                         f"已开始{'移动' if cut else '复制'} {len(paths)} 项…", 3000
                     )
                 else:
-                    result = fileops.paste_paths(paths, tile.current_path, cut)
+                    result = fileops.paste_paths(
+                        paths, tile.current_path, cut, conflict=policy
+                    )
+                    if result["mapping"]:
+                        audit.record(
+                            "移动" if cut else "复制",
+                            list(result["mapping"].keys()),
+                            detail=(
+                                f"跳过 {result['skipped']} 项"
+                                if result["skipped"]
+                                else (f"覆盖 {result['overwritten']} 项" if result["overwritten"] else "")
+                            ),
+                            target=tile.current_path,
+                        )
                     tile.refresh()
                     QTimer.singleShot(
                         450,
@@ -1171,7 +1754,8 @@ class MainWindow(QMainWindow):
                     )
                     count = result["moved"] + result["copied"]
                     verb = "移动" if cut else "复制"
-                    self.status.showMessage(f"已{verb} {count} 项到当前文件夹", 3500)
+                    tail = f"，跳过 {result['skipped']} 项" if result["skipped"] else ""
+                    self.status.showMessage(f"已{verb} {count} 项到当前文件夹{tail}", 3500)
                     for error in result["errors"][:5]:
                         self.status.showMessage(error, 6000)
                     if from_system and cut and not result["errors"]:
@@ -1304,12 +1888,63 @@ class MainWindow(QMainWindow):
 
     def _set_cols_lock(self, value: int) -> None:
         self.cols_lock = value
+        self.layout_mode = f"cols:{value}" if value else "auto"
+        self._state["layout_mode"] = self.layout_mode
         for key, action in self._cols_actions.items():
             action.setChecked(key == value)
         self.cols_btn.setText(f"列数：{value}" if value else "列数：自动")
         self._last_layout_key = None
         self._schedule_reflow()
         self._schedule_save()
+
+    # ------------------------------------------------------------------ 布局模板
+    def _apply_layout(self, mode: str) -> None:
+        """切换平铺布局。mode: auto / cols:N / top1。"""
+        self.layout_mode = mode
+        self._state["layout_mode"] = mode
+        if mode.startswith("cols:"):
+            self.cols_lock = int(mode.split(":", 1)[1])
+        elif mode == "auto":
+            self.cols_lock = 0
+        for key, action in self._cols_actions.items():
+            action.setChecked(key == self.cols_lock)
+        self.cols_btn.setText(f"列数：{self.cols_lock}" if self.cols_lock else "列数：自动")
+        self._last_layout_key = None
+        self._schedule_reflow()
+        self._persist_now()
+        self.status.showMessage(f"布局：{self._layout_label(mode)}", 2500)
+
+    @staticmethod
+    def _layout_label(mode: str) -> str:
+        if mode == "top1":
+            return "上一下二"
+        if mode.startswith("cols:"):
+            return f"{mode.split(':', 1)[1]} 列"
+        return "自动"
+
+    def _save_layout_preset(self) -> None:
+        """把当前布局存成命名模板，之后在菜单里一键切回来。"""
+        name, ok = QInputDialog.getText(
+            self, "保存布局模板", "模板名称：", text=self._layout_label(self.layout_mode)
+        )
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+        preset = {"name": name, "mode": self.layout_mode}
+        self.layout_presets = [
+            item for item in self.layout_presets if item.get("name") != name
+        ] + [preset]
+        self._state["layout_presets"] = self.layout_presets
+        self._persist_now()
+        self.status.showMessage(f"已保存布局模板：{name}", 2500)
+
+    def _delete_layout_preset(self, name: str) -> None:
+        self.layout_presets = [
+            item for item in self.layout_presets if item.get("name") != name
+        ]
+        self._state["layout_presets"] = self.layout_presets
+        self._persist_now()
+        self.status.showMessage(f"已删除布局模板：{name}", 2500)
 
     def _schedule_reflow(self) -> None:
         self._reflow_timer.start()
@@ -1399,6 +2034,12 @@ class MainWindow(QMainWindow):
             elif event.type() == QEvent.Type.Leave:
                 if self._shortcut_panel is not None:
                     self._shortcut_panel.hide()
+            elif event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                # 悬停 = 快速看键位；点开 = 完整使用说明
+                if self._shortcut_panel is not None:
+                    self._shortcut_panel.hide()
+                self.open_help()
+                return True
             return False
         if obj is getattr(self, "_content_viewport", None) and event.type() == QEvent.Type.Resize:
             self._schedule_reflow()
@@ -1428,12 +2069,25 @@ class MainWindow(QMainWindow):
         avail_w = max(160, viewport.width())
         avail_h = max(120, viewport.height())
 
+        top_span = 0
         if self.mode == "single":
             cols, rows = 1, 1
             height = avail_h
+        elif self.layout_mode == "top1" and count > 1:
+            # 上一下二：第一张横跨整行，其余两张一行
+            cols = 2
+            top_span = 2
+            rows = 1 + (count - 1 + cols - 1) // cols
+            height = avail_h if rows <= 1 else max(160, int(avail_h * ROW_RATIO))
         else:
             auto_cols = max(1, min(count, (avail_w + gap) // (self.min_tile_width + gap)))
-            cols = min(count, self.cols_lock) if self.cols_lock else auto_cols
+            fixed = self.cols_lock
+            if self.layout_mode.startswith("cols:"):
+                try:
+                    fixed = int(self.layout_mode.split(":", 1)[1])
+                except ValueError:
+                    fixed = 0
+            cols = min(count, fixed) if fixed else auto_cols
             cols = max(1, min(cols, count))
             rows = (count + cols - 1) // cols
             if rows <= 1:
@@ -1442,7 +2096,7 @@ class MainWindow(QMainWindow):
                 # 2 行起不再对半分：卡片固定 0.75 屏高，第二行露出一部分，靠滚动看全
                 height = max(160, int(avail_h * ROW_RATIO))
 
-        key = (count, cols, rows, height, self.mode, avail_w)
+        key = (count, cols, rows, height, self.mode, avail_w, self.layout_mode)
         if key == self._last_layout_key:
             return
         self._last_layout_key = key
@@ -1462,11 +2116,17 @@ class MainWindow(QMainWindow):
                 tile.hide()
                 continue
             tile.show()
+            span = 1
             if self.mode == "single":
                 row, col = 0, 0
+            elif top_span and i == 0:
+                row, col, span = 0, 0, top_span
+            elif top_span:
+                row, col = divmod(i - 1, cols)
+                row += 1
             else:
                 row, col = divmod(i, cols)
-            self.grid.addWidget(tile, row, col)
+            self.grid.addWidget(tile, row, col, 1, span)
             tile.setFixedHeight(height)
 
         total_h = rows * height + gap * (rows - 1)
@@ -1501,10 +2161,20 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction("新建文件夹", lambda: self._file_shortcut("new_folder"))
         file_menu.addAction("新建文本文档", self._new_text_file)
+        file_menu.addAction("从模板新建文件夹结构…", lambda: self.open_folder_template(None))
+        file_menu.addAction("批量新建文件夹…", self.open_bulk_folders)
+        file_menu.addAction("撤销历史…", self.open_undo_history)
         file_menu.addAction("重命名", lambda: self._file_shortcut("rename"))
         file_menu.addAction("删除到回收站", lambda: self._file_shortcut("delete"))
         file_menu.addSeparator()
         file_menu.addAction("在终端中打开此处", self.open_terminal_here)
+        conflict_menu = file_menu.addMenu("同名文件处理")
+        current_policy = self._state.get("conflict_policy", "ask")
+        for key, label in fileops.CONFLICT_POLICIES:
+            action = conflict_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(current_policy == key)
+            action.triggered.connect(lambda _c=False, k=key: self._set_conflict_policy(k))
         file_menu.addSeparator()
         file_menu.addAction("备份与恢复…", self.open_backup_dialog)
 
@@ -1513,11 +2183,47 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
+        tools_menu.addAction("全盘搜（Everything）…", self.open_everything_search)
+        tools_menu.addAction("智能文件夹…", self.open_smart_folders)
         tools_menu.addAction("终端面板…", self.open_terminal_panel)
+        info_action = tools_menu.addAction("显示信息侧栏")
+        info_action.setCheckable(True)
+        info_action.setChecked(self.info_dock.isVisible())
+        info_action.triggered.connect(self._toggle_info_panel)
         tools_menu.addAction("磁盘占用（treemap）…", self.open_treemap)
         tools_menu.addAction("标签视图…", self.open_tag_view)
         tools_menu.addAction("自动打标规则…", self.open_auto_tag_dialog)
         tools_menu.addAction("版本历史…", self.open_versions_dialog)
+        tools_menu.addAction("操作日志…", self.open_audit_dialog)
+        tools_menu.addAction("目录快照时间线…", self.open_snapshot_dialog)
+        tools_menu.addAction("暂存架（先攒着，再一起处理）…", self.open_shelf)
+        tools_menu.addAction("重复文件夹检测…", self.open_folder_dupes)
+        tools_menu.addAction("大小警戒线…", self.open_size_alert_dialog)
+        tools_menu.addAction("目录指纹（比较两个目录）…", self.open_fingerprint_dialog)
+        tools_menu.addAction("今日变更汇总…", self.open_today_changes)
+        tools_menu.addAction("目录体积趋势…", self.open_size_trend)
+        tools_menu.addAction("导出目录清单…", self.open_export_list)
+        tools_menu.addAction("目录体检…", self.open_checkup)
+        tools_menu.addAction("添加网络位置 / WSL…", self.open_net_place)
+        tools_menu.addAction("卡片批量管理…", self.open_tile_manager)
+        tools_menu.addAction("链接检测…", self.open_link_dialog)
+        carousel_action = tools_menu.addAction("看板轮播（定时刷新/轮换）")
+        carousel_action.setCheckable(True)
+        carousel_action.setChecked(self.carousel_on)
+        carousel_action.triggered.connect(self.toggle_carousel)
+        tools_menu.addAction("轮播间隔…", self.set_carousel_options)
+        link_action = tools_menu.addAction("联动导航（两张卡片跟同名子目录）")
+        link_action.setCheckable(True)
+        link_action.setChecked(self.link_nav)
+        link_action.triggered.connect(self.toggle_link_nav)
+        tools_menu.addAction("按拍摄日期重命名照片…", self.open_photo_rename)
+        tools_menu.addAction("大文件清单…", self.open_big_files)
+        tools_menu.addAction("空文件夹清理…", self.open_empty_dirs)
+        tools_menu.addAction("相似图片查找…", self.open_similar_images)
+        tools_menu.addSeparator()
+        tools_menu.addAction("回收站…", self.open_recycle_bin)
+        tools_menu.addAction("双栏模式…", self.open_dual_pane)
+        tools_menu.addSeparator()
         tools_menu.addAction("按规则整理当前文件夹…", self.open_organize_dialog)
         tools_menu.addAction("计划同步…", self.open_schedule_dialog)
         tools_menu.addAction("传输任务…", self.open_task_panel)
@@ -1541,6 +2247,10 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(self.columns.get(key, False))
             action.triggered.connect(lambda checked, k=key: self.set_column_visible(k, checked))
+        size_action = tools_menu.addAction("显示文件夹大小（递归统计，较慢）")
+        size_action.setCheckable(True)
+        size_action.setChecked(bool(self._state.get("show_folder_size", True)))
+        size_action.triggered.connect(self._set_show_folder_size)
         scene_menu = menu.addMenu("场景")
         scene_menu.addAction("保存当前场景…", self.save_scene)
         if self.scenes:
@@ -1553,8 +2263,6 @@ class MainWindow(QMainWindow):
             for index, scene in enumerate(self.scenes):
                 action = remove_menu.addAction(scene.get("name", f"场景 {index + 1}"))
                 action.triggered.connect(lambda _c=False, i=index: self.delete_scene(i))
-        tools_menu.addAction("计算校验值…", self.open_checksum_for_selection)
-        tools_menu.addAction("批量处理图片…", self.open_image_batch_for_selection)
         tools_menu.addSeparator()
         sync_action = tools_menu.addAction("双栏同步滚动")
         sync_action.setCheckable(True)
@@ -1593,6 +2301,38 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(key == current_form)
             action.triggered.connect(lambda _checked=False, k=key: self._set_form(k))
+
+        layout_menu = style_menu.addMenu("布局模板")
+        for label, mode in (
+            ("自动（按窗口宽度）", "auto"),
+            ("2 列", "cols:2"),
+            ("3 列", "cols:3"),
+            ("4 列", "cols:4"),
+            ("上一下二（第一张横跨整行）", "top1"),
+        ):
+            action = layout_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self.layout_mode == mode)
+            action.triggered.connect(lambda _checked=False, m=mode: self._apply_layout(m))
+        if self.layout_presets:
+            layout_menu.addSeparator()
+            for preset in self.layout_presets:
+                name = preset.get("name", "未命名")
+                mode = preset.get("mode", "auto")
+                action = layout_menu.addAction(name)
+                action.setCheckable(True)
+                action.setChecked(self.layout_mode == mode)
+                action.triggered.connect(lambda _checked=False, m=mode: self._apply_layout(m))
+        layout_menu.addSeparator()
+        layout_menu.addAction("保存当前布局为模板…", self._save_layout_preset)
+        if self.layout_presets:
+            remove_menu = layout_menu.addMenu("删除模板")
+            for preset in self.layout_presets:
+                name = preset.get("name", "未命名")
+                remove_menu.addAction(
+                    name, lambda _checked=False, n=name: self._delete_layout_preset(n)
+                )
+
         style_menu.addSeparator()
         style_menu.addAction(
             f"更多配色…（{len(theme.ALL_DARK) + len(theme.ALL_LIGHT)} 套）",
@@ -1622,6 +2362,8 @@ class MainWindow(QMainWindow):
         shell_action.setCheckable(True)
         shell_action.setChecked(shellmenu.is_installed())
         shell_action.triggered.connect(self._toggle_shell_menu)
+        sys_menu.addAction("使用说明…（F1）", self.open_help)
+        sys_menu.addAction("快捷键…", self.open_shortcuts_dialog)
         tray_action = sys_menu.addAction("关闭时最小化到托盘")
         tray_action.setCheckable(True)
         tray_action.setChecked(self.minimize_to_tray)
@@ -1789,9 +2531,13 @@ class MainWindow(QMainWindow):
         outline = theme.form_outline(style, form)
         if outline:
             width, color = outline
+            # 上锁用虚线描边：形态给的实线是卡片级样式表，全局 QSS 压不住它，
+            # 所以锁定规则也得写进这张卡片自己的样式表里
             tile.setStyleSheet(
                 'QFrame#FolderTile, QFrame#FolderTile[active="true"]'
-                " { border: %dpx solid %s; }" % (width, color)
+                " { border: %dpx solid %s; }"
+                'QFrame#FolderTile[locked="true"] { border: %dpx dashed %s; }'
+                % (width, color, max(2, width + 1), color)
             )
         else:
             tile.setStyleSheet("")
@@ -1983,6 +2729,24 @@ class MainWindow(QMainWindow):
             hits = self.apply_auto_tags(tile, self.auto_tags)
             self.status.showMessage(f"规则已保存，本次给 {hits} 个文件打了标", 3500)
 
+    def _toggle_info_panel(self, enabled: bool) -> None:
+        self.info_dock.setVisible(bool(enabled))
+        if enabled:
+            self._refresh_info_panel()
+
+    def toggle_info_panel(self) -> None:
+        self._toggle_info_panel(not self.info_dock.isVisible())
+
+    def _refresh_info_panel(self) -> None:
+        if not self.info_dock.isVisible():
+            return
+        tile = self._active_tile()
+        paths = tile.selected_paths() if tile else []
+        if paths:
+            self.info_panel.show_path(paths[0])
+        else:
+            self.info_panel.show_path(tile.current_path if tile else "")
+
     def open_treemap(self) -> None:
         from treemap import TreemapDialog
 
@@ -1996,6 +2760,82 @@ class MainWindow(QMainWindow):
         from tagview import TagViewDialog
 
         TagViewDialog(self, self).exec()
+
+    def open_big_files(self) -> None:
+        from diskclean import BigFileDialog
+
+        tile = self._active_tile()
+        BigFileDialog(tile.current_path if tile else os.path.expanduser("~"), self).exec()
+
+    def open_empty_dirs(self) -> None:
+        from diskclean import EmptyDirDialog
+
+        tile = self._active_tile()
+        EmptyDirDialog(tile.current_path if tile else os.path.expanduser("~"), self).exec()
+
+    def open_similar_images(self) -> None:
+        from similar import SimilarImageDialog
+
+        tile = self._active_tile()
+        SimilarImageDialog(tile.current_path if tile else os.path.expanduser("~"), self).exec()
+
+    def open_recycle_bin(self) -> None:
+        from recyclebin_dialog import RecycleBinDialog
+
+        RecycleBinDialog(self).exec()
+
+    def open_dual_pane(self) -> None:
+        from dualpanel import DualPaneDialog
+
+        tiles = self.tiles
+        left = tiles[0].current_path if tiles else os.path.expanduser("~")
+        right = tiles[1].current_path if len(tiles) > 1 else left
+        pane = getattr(self, "_dual_pane", None)
+        if pane is None:
+            pane = DualPaneDialog(left, right, self)
+            self._dual_pane = pane
+        else:
+            pane.left.navigate(left)
+            pane.right.navigate(right)
+        pane.show()
+        pane.raise_()
+        pane.activateWindow()
+        self._dual_pane.activateWindow()
+
+    def open_photo_rename(self) -> None:
+        from photo_rename import PHOTO_EXTS, PhotoRenameDialog
+
+        tile = self._active_tile()
+        if tile is None:
+            return
+        paths = [p for p in tile.selected_paths() if os.path.splitext(p)[1].lower() in PHOTO_EXTS]
+        if not paths:
+            folder = tile.current_path
+            try:
+                paths = [
+                    os.path.join(folder, name)
+                    for name in os.listdir(folder)
+                    if os.path.splitext(name)[1].lower() in PHOTO_EXTS
+                ]
+            except OSError:
+                paths = []
+        if not paths:
+            self.status.showMessage("这个文件夹里没找到照片", 3000)
+            return
+        dialog = PhotoRenameDialog(paths, self)
+        dialog.exec()
+        if dialog.done_count:
+            tile.refresh()
+
+    def open_audit_dialog(self) -> None:
+        from audit_dialog import AuditDialog
+
+        AuditDialog(self).exec()
+
+    def open_smart_folders(self) -> None:
+        from smartfolder import SmartFolderDialog
+
+        SmartFolderDialog(self, self, notes=getattr(self, "notes", None)).exec()
 
     def open_versions_dialog(self) -> None:
         from versions_dialog import VersionsDialog
@@ -2022,26 +2862,6 @@ class MainWindow(QMainWindow):
         from scheduler import SyncScheduleDialog
 
         SyncScheduleDialog(self).exec()
-
-    def open_checksum_for_selection(self) -> None:
-        from checksum_dialog import ChecksumDialog
-
-        tile = self._active_tile()
-        paths = tile.selected_paths() if tile else []
-        if not paths:
-            self.status.showMessage("先选中文件再计算校验值", 2500)
-            return
-        ChecksumDialog(paths, self).exec()
-
-    def open_image_batch_for_selection(self) -> None:
-        from image_batch import ImageBatchDialog
-
-        tile = self._active_tile()
-        paths = tile.selected_paths() if tile else []
-        if not paths:
-            self.status.showMessage("先选中图片再批量处理", 2500)
-            return
-        ImageBatchDialog(paths, self).exec()
 
     def open_compare_dialog(self) -> None:
         from compare_dialog import CompareDialog
@@ -2077,8 +2897,22 @@ class MainWindow(QMainWindow):
     def _clear_favorites(self) -> None:
         self.favorites.clear()
         self._update_completions()
+        self._refresh_bookmarks()
         self._schedule_save()
         self.status.showMessage("已清空收藏路径", 2500)
+
+    def _refresh_bookmarks(self) -> None:
+        bar = getattr(self, "bookmark_bar", None)
+        if bar is not None:
+            bar.set_paths(self.favorites)
+
+    def _remove_bookmark(self, path: str) -> None:
+        if path in self.favorites:
+            self.favorites.remove(path)
+            self._update_completions()
+            self._refresh_bookmarks()
+            self._schedule_save()
+            self.status.showMessage(f"已从书签移除：{os.path.basename(path) or path}", 2500)
 
     def favorite_active_path(self) -> None:
         tile = self._active_tile()
@@ -2091,8 +2925,9 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"已取消收藏：{path}", 3000)
         else:
             self.favorites.append(path)
-            self.status.showMessage(f"已收藏：{path}（设置 → 收藏路径 里可见）", 3500)
+            self.status.showMessage(f"已收藏：{path}（顶栏书签里可见）", 3500)
         self._update_completions()
+        self._refresh_bookmarks()
         self._schedule_save()
 
     def _update_completions(self) -> None:
@@ -2129,18 +2964,45 @@ class MainWindow(QMainWindow):
             ("刷新当前卡片", "Ctrl+R", lambda: self._active_call("refresh")),
             ("刷新全部", "Ctrl+Shift+R", self.refresh_all),
             ("搜索子目录", "Ctrl+Shift+F", lambda: self.open_search_dialog(None)),
+            ("全盘搜 Everything", "", self.open_everything_search),
+            ("智能文件夹", "Ctrl+Alt+F", self.open_smart_folders),
             ("快速预览选中文件", "空格", lambda: self._preview_active()),
             ("撤销上一步", "Ctrl+Z", self.undo_last),
             ("收藏当前路径", "Ctrl+D", self.favorite_active_path),
             ("目录对比", "", self.open_compare_dialog),
             ("目录同步", "", self.open_compare_dialog),
             ("查找重复文件", "", self.open_dupes_dialog),
-            ("计算校验值", "", self.open_checksum_for_selection),
-            ("批量处理图片", "", self.open_image_batch_for_selection),
             ("按规则整理当前文件夹", "", self.open_organize_dialog),
+            ("从模板新建文件夹结构", "", lambda: self.open_folder_template(None)),
             ("磁盘占用 treemap", "", self.open_treemap),
             ("标签视图", "", self.open_tag_view),
             ("版本历史", "", self.open_versions_dialog),
+            ("操作日志", "", self.open_audit_dialog),
+            ("目录快照时间线", "", self.open_snapshot_dialog),
+            ("暂存架", "", self.open_shelf),
+            ("弹出为独立窗口", "", self.detach_tile),
+            ("重复文件夹检测", "", self.open_folder_dupes),
+            ("大小警戒线", "", self.open_size_alert_dialog),
+            ("目录指纹对比", "", self.open_fingerprint_dialog),
+            ("今日变更汇总", "", self.open_today_changes),
+            ("目录体积趋势", "", self.open_size_trend),
+            ("导出目录清单", "", self.open_export_list),
+            ("目录体检", "", self.open_checkup),
+            ("添加网络位置", "", self.open_net_place),
+            ("批量新建文件夹", "", self.open_bulk_folders),
+            ("联动导航（开/关）", "", lambda: self.toggle_link_nav(not self.link_nav)),
+            ("撤销历史", "", self.open_undo_history),
+            ("卡片批量管理", "", self.open_tile_manager),
+            ("链接检测", "", self.open_link_dialog),
+            ("展开目录树", "", lambda: self.open_dir_tree(None)),
+            ("看板轮播（开/关）", "", lambda: self.toggle_carousel(not self.carousel_on)),
+            ("轮播间隔", "", self.set_carousel_options),
+            ("按拍摄日期重命名照片", "", self.open_photo_rename),
+            ("大文件清单", "", self.open_big_files),
+            ("空文件夹清理", "", self.open_empty_dirs),
+            ("相似图片查找", "", self.open_similar_images),
+            ("回收站", "", self.open_recycle_bin),
+            ("双栏模式", "", self.open_dual_pane),
             ("自动打标规则", "", self.open_auto_tag_dialog),
             ("传输任务", "", self.open_task_panel),
             ("终端面板", "", self.open_terminal_panel),
@@ -2207,6 +3069,27 @@ class MainWindow(QMainWindow):
         dialog.raise_()
         dialog.activateWindow()
         dialog.input.setFocus()
+
+    def open_everything_search(self) -> None:
+        """全盘搜：问一个关键字，直接用 Everything 查，结果落到搜索窗口里。"""
+        from PySide6.QtWidgets import QInputDialog
+        from search_dialog import SearchDialog
+
+        target = self._active_tile()
+        if target is None:
+            self.status.showMessage("先添加一个文件夹再搜索", 3000)
+            return
+        keyword, ok = QInputDialog.getText(self, "全盘搜（Everything）", "关键字（支持 Everything 语法）：")
+        keyword = (keyword or "").strip()
+        if not ok or not keyword:
+            return
+        dialog = SearchDialog(target, self, notes=self.notes, history=self.search_history)
+        dialog._history_cb = self._remember_search
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        dialog.run_everything(keyword)
 
     def open_palette_dialog(self) -> None:
         from palette_dialog import PaletteDialog
@@ -2420,6 +3303,8 @@ class MainWindow(QMainWindow):
                 "scenes": list(self.scenes),
                 "tags": dict(self.tags),
                 "favorites": list(self.favorites),
+                "size_alerts": dict(self.size_alerts),
+                "link_nav": bool(self.link_nav),
                 "recent_paths": list(self._recent_paths[:60]),
                 "sync_scroll": self.sync_scroll,
                 "scroll_positions": dict(list(self._scroll_memory.items())[-300:]),
@@ -2455,6 +3340,7 @@ class MainWindow(QMainWindow):
         )
         self._connect_tile(tile)
         workspace.tiles.append(tile)
+        tile.set_show_folder_size(bool(self._state.get("show_folder_size", True)))
         view_mode = entry.get("view_mode")
         if view_mode in ("list", "details"):
             tile.set_view_mode(view_mode)

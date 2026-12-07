@@ -12,22 +12,21 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
-import shutil
 import ssl
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from ctypes import wintypes
 from pathlib import Path
 
+import backupdata
 import store
 
 TIME_FMT = "%Y%m%d-%H%M%S"
 DEFAULT_KEEP = 20
 DEFAULT_LOCAL_DIR = "Z:\\localweb"
 FILE_PREFIX = "quickfolders-state"
-REMOTE_NAME = "quickfolders-state.json"
+REMOTE_NAME = "quickfolders-backup.zip"
 
 
 # --------------------------------------------------------------------- 路径
@@ -116,30 +115,35 @@ def unprotect(token: str) -> str:
 
 
 # --------------------------------------------------------------------- 本地
-def local_backup(kind: str = "manual") -> Path | None:
-    """把当前 state.json 复制一份快照，返回快照路径。"""
-    source = store.STATE_FILE
-    if not source.is_file():
-        return None
+def local_backup(kind: str = "manual", keys: list[str] | None = None) -> Path | None:
+    """把**所有设置**打成一个 zip（不再只复制 state.json）。
+
+    清单见 `backupdata.CATALOG`：会话状态、忽略规则、别名、模板、大小历史、
+    备份设置默认都带上；操作日志、目录快照、各种缓存默认不带（可勾）。
+    """
     target_dir = backup_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime(TIME_FMT)
-    target = target_dir / f"{FILE_PREFIX}-{stamp}-{kind}.json"
-    index = 1
-    while target.exists():
-        target = target_dir / f"{FILE_PREFIX}-{stamp}-{kind}-{index}.json"
-        index += 1
-    shutil.copy2(source, target)
-    return target
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    target = backupdata.default_archive_path(target_dir, kind)
+    result = backupdata.create_archive(target, keys, kind)
+    if not result["files"]:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        return None
+    return result["path"]
 
 
 def list_backups() -> list[dict]:
-    """按时间倒序返回本地快照。"""
+    """按时间倒序返回本地备份（新格式 zip + 旧格式 json 都能列出来）。"""
     items: list[dict] = []
     folder = backup_dir()
     if not folder.is_dir():
         return items
-    patterns = [f"{FILE_PREFIX}-*.json"]
+    patterns = [f"{FILE_PREFIX}-*.json", "quickfolders-backup-*.zip"]
     if folder == store.DATA_DIR / "backups":
         patterns.append("state-*.json")  # 旧版留在 userdata 里的快照
     files = []
@@ -150,12 +154,15 @@ def list_backups() -> list[dict]:
             stat = path.stat()
         except OSError:
             continue
+        keys = backupdata.keys_in(path) if path.suffix.lower() == ".zip" else ["state"]
         items.append(
             {
                 "path": path,
                 "name": path.name,
                 "mtime": stat.st_mtime,
                 "size": stat.st_size,
+                "keys": keys,
+                "legacy": path.suffix.lower() != ".zip",
             }
         )
     items.sort(key=lambda item: item["mtime"], reverse=True)
@@ -175,31 +182,26 @@ def prune(keep: int = DEFAULT_KEEP) -> int:
     return removed
 
 
-def restore(path) -> bool:
-    """用快照覆盖当前状态；覆盖前先给当前状态留一份。"""
+def restore(path, keys: list[str] | None = None) -> dict:
+    """按勾选项还原；还原前先把当前数据整体留一份。
+
+    返回 backupdata.restore_archive 的结果（restored / skipped / safety）。
+    """
     source = Path(path)
     if not source.is_file():
-        return False
-    local_backup("before-restore")
-    store.STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, store.STATE_FILE)
-    return True
+        return {"restored": [], "skipped": ["文件不存在"], "safety": None}
+    return backupdata.restore_archive(source, keys, backup_dir())
 
 
-def export_to(target) -> bool:
-    """导出当前状态到任意路径。"""
-    source = store.STATE_FILE
-    if not source.is_file():
-        return False
-    target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
-    return True
+def export_to(target, keys: list[str] | None = None) -> bool:
+    """导出所有设置到任意路径（zip）。"""
+    result = backupdata.create_archive(Path(target), keys, "export")
+    return bool(result["files"])
 
 
-def import_from(source) -> bool:
-    """从任意路径导入状态（同样先备份当前状态）。"""
-    return restore(source)
+def import_from(source, keys: list[str] | None = None) -> dict:
+    """从任意路径导入（同样先备份当前状态）。"""
+    return restore(source, keys)
 
 
 # --------------------------------------------------------------------- 设置
@@ -208,6 +210,7 @@ DEFAULT_SETTINGS = {
     "auto_local": True,
     "auto_upload": False,
     "keep": DEFAULT_KEEP,
+    "scope": [],
     "webdav": {"url": "", "user": "", "password": "", "dir": "快捷文件夹打开"},
 }
 
@@ -226,6 +229,7 @@ def load_settings() -> dict:
         "auto_local": bool(DEFAULT_SETTINGS["auto_local"]),
         "auto_upload": bool(DEFAULT_SETTINGS["auto_upload"]),
         "keep": DEFAULT_SETTINGS["keep"],
+        "scope": [],
         "webdav": dict(DEFAULT_SETTINGS["webdav"]),
     }
     if not isinstance(data, dict):
@@ -241,6 +245,10 @@ def load_settings() -> dict:
         result["keep"] = max(1, min(200, keep))
     except (TypeError, ValueError):
         pass
+
+    scope = data.get("scope")
+    if isinstance(scope, list):
+        result["scope"] = [str(key) for key in scope if isinstance(key, str)]
 
     webdav = data.get("webdav")
     if isinstance(webdav, dict):
@@ -258,6 +266,7 @@ def save_settings(settings: dict) -> None:
         "auto_local": bool(settings.get("auto_local")),
         "auto_upload": bool(settings.get("auto_upload")),
         "keep": int(settings.get("keep") or DEFAULT_KEEP),
+        "scope": [str(key) for key in (settings.get("scope") or []) if isinstance(key, str)],
         "webdav": {
             "url": str(settings.get("webdav", {}).get("url") or ""),
             "user": str(settings.get("webdav", {}).get("user") or ""),
