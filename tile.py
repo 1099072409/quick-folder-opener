@@ -1448,11 +1448,13 @@ class FolderTile(QFrame):
         if paths:
             first = paths[0]
             is_dir = os.path.isdir(first)
-            open_action = QAction("打开" if is_dir else "用默认程序打开", menu)
-            open_action.triggered.connect(lambda: open_with_default(first))
             copy_path_action = QAction("复制路径", menu)
             copy_path_action.triggered.connect(lambda: QApplication.clipboard().setText(first))
-            menu.addAction(open_action)
+            # 文件不再给「用默认程序打开」：双击就是默认程序，右键留精简项
+            if is_dir:
+                open_action = QAction("打开", menu)
+                open_action.triggered.connect(lambda: open_with_default(first))
+                menu.addAction(open_action)
             tag_menu = menu.addMenu("标记")
             for name, value in __import__("tagging").TAG_COLORS:
                 action = tag_menu.addAction(name)
