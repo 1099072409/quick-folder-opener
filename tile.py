@@ -11,6 +11,7 @@ from pathlib import Path
 import icons
 from archive_view import ArchiveView, looks_like_archive
 from groupview import GroupView
+from image_viewer import ImageViewer, is_image
 from preview import PreviewController
 from sizestat import SizeWorker, human_size
 from tagging import TagDelegate
@@ -1242,8 +1243,42 @@ class FolderTile(QFrame):
             self.navigate(path)
         elif looks_like_archive(path) and self.enter_archive(path):
             return
+        elif is_image(path) and self._images_in_viewer():
+            self.open_viewer(path)
         else:
             open_with_default(path)
+
+    def _images_in_viewer(self) -> bool:
+        """图片双击是交给内置查看器（能 ← → 翻页），还是系统默认程序。"""
+        window = self.window()
+        state = getattr(window, "_state", None) or {}
+        return str(state.get("image_open", "viewer")) != "system"
+
+    def visible_images(self) -> list[str]:
+        """当前列表里（已筛选、已排序）的所有图片，给查看器翻页用。"""
+        paths: list[str] = []
+        for row in range(self._proxy.rowCount()):
+            index = self._proxy.index(row, 0)
+            path = self._model.filePath(self._proxy.mapToSource(index))
+            if path and os.path.isfile(path) and is_image(path):
+                paths.append(path)
+        return paths
+
+    def open_viewer(self, path: str) -> None:
+        """内置看图：← → 翻同一文件夹里的图，滚轮缩放。"""
+        paths = self.visible_images()
+        if path not in paths:
+            paths.insert(0, path)
+        try:
+            start = paths.index(path)
+        except ValueError:
+            start = 0
+        viewer = ImageViewer(paths, start, self.window())
+        viewer.setWindowFlag(Qt.WindowType.Window, True)
+        viewer.show()
+        viewer.raise_()
+        viewer.activateWindow()
+        self._viewer = viewer
 
     def _show_item_menu(self, pos: QPoint) -> None:
         self.activated.emit(self)
@@ -1484,6 +1519,10 @@ class FolderTile(QFrame):
                 unmount_action = QAction("卸载 ISO", tools_sub)
                 unmount_action.triggered.connect(lambda: self._unmount_iso(first))
                 tools_sub.addAction(unmount_action)
+            if not is_dir and is_image(first):
+                viewer_action = QAction("用内置查看器打开（← → 翻页）", menu)
+                viewer_action.triggered.connect(lambda: self.open_viewer(first))
+                menu.addAction(viewer_action)
             if not is_dir:
                 openas_action = QAction("打开方式…", menu)
                 openas_action.triggered.connect(lambda: self._open_with(first))

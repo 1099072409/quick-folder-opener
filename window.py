@@ -2148,6 +2148,21 @@ class MainWindow(QMainWindow):
         self.counter.setVisible(self.width() >= 880)
 
     # ================================================================== 菜单
+    def _toggle_image_open(self, checked: bool) -> None:
+        """图片双击：内置查看器（能翻页）还是系统默认程序（照片）。
+
+        Windows「照片」只有在资源管理器自己的视图里打开才会带上同目录文件，
+        第三方进程怎么调都拿不到，所以默认用内置查看器。
+        """
+        self._state["image_open"] = "system" if checked else "viewer"
+        self._schedule_save()
+        self.status.showMessage(
+            "图片双击改用系统默认程序（照片不能翻页）"
+            if checked
+            else "图片双击改用内置查看器（← → 翻页）",
+            3200,
+        )
+
     def _toggle_open_via_explorer(self, checked: bool) -> None:
         """默认用 explorer.exe 代打开：只有这条路「照片」才认得出同目录的图。
 
@@ -2199,6 +2214,10 @@ class MainWindow(QMainWindow):
         via.setCheckable(True)
         via.setChecked(bool(self._state.get("open_via_explorer", True)))
         via.triggered.connect(self._toggle_open_via_explorer)
+        system_images = file_menu.addAction("图片用系统默认程序打开（关掉 = 内置查看器）")
+        system_images.setCheckable(True)
+        system_images.setChecked(str(self._state.get("image_open", "viewer")) == "system")
+        system_images.triggered.connect(self._toggle_image_open)
         file_menu.addAction("备份与恢复…", self.open_backup_dialog)
 
         # ---------- 工具 ----------

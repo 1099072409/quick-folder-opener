@@ -13,6 +13,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 APP = QApplication.instance() or QApplication([])
@@ -35,6 +36,7 @@ import groupview
 import helpdialog
 import helptext
 import hexview
+import image_viewer
 import ignore
 import linkscan
 import moveto
@@ -617,6 +619,29 @@ def main() -> int:
         'src="help_images/' in helptext.render(with_image[0]),
     )
 
+    print("[image_viewer]")
+    check("认图片扩展名", image_viewer.is_image("a.PNG") and not image_viewer.is_image("a.txt"))
+    shot_dir = os.path.join(tmp, "shots")
+    os.makedirs(shot_dir, exist_ok=True)
+    shot_paths = []
+    for index in range(3):
+        path = os.path.join(shot_dir, f"s{index}.png")
+        canvas = QImage(320, 240, QImage.Format.Format_ARGB32)
+        canvas.fill(QColor("#2c6fd8"))
+        canvas.save(path)
+        shot_paths.append(path)
+    viewer = image_viewer.ImageViewer(shot_paths, 0)
+    check("打开第一张", viewer.index == 0 and len(viewer.paths) == 3)
+    viewer.next_image(1)
+    check("能翻下一张", viewer.index == 1)
+    viewer.next_image(1)
+    viewer.next_image(1)
+    check("翻到底回到第一张", viewer.index == 0)
+    viewer.next_image(-1)
+    check("能翻上一张", viewer.index == 2)
+    check("状态行带序号", "3/3" in viewer.status.text())
+    viewer.close()
+
     print("[shellops]")
     check("默认打开接口存在", callable(getattr(shellops, "open_default", None)))
     check(
@@ -626,8 +651,6 @@ def main() -> int:
 
     print("[preview]")
     demo_image = os.path.join(tmp, "zoom.png")
-    from PySide6.QtGui import QColor, QImage
-
     canvas = QImage(1200, 800, QImage.Format.Format_ARGB32)
     canvas.fill(QColor("#3b7dd8"))
     canvas.save(demo_image)
