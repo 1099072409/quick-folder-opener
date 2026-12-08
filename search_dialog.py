@@ -520,10 +520,10 @@ class SearchDialog(QDialog):
         self.close()
 
     def _open_default(self, path: str) -> None:
-        try:
-            os.startfile(path)  # noqa: S606
-        except OSError as exc:
-            self.info.setText(f"打不开：{exc}")
+        import shellops
+
+        if not shellops.open_default(path):
+            self.info.setText(f"打不开：{path}")
 
     def _copy_paths(self) -> None:
         paths = self._selected_paths()

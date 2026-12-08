@@ -491,3 +491,75 @@ def start_extract(archive: str, dest: str, parent=None) -> QProcess | None:
     process.setArguments(command[1:])
     process.start()
     return process
+
+
+# ---------------------------------------------------------------- 默认程序打开
+SEE_MASK_INVOKEIDLIST = 0x0000000C
+SEE_MASK_FLAG_NO_UI = 0x00000400
+SW_SHOWNORMAL = 1
+
+
+def _shell_execute_info():
+    """SHELLEXECUTEINFOW 结构；惰性定义，免得模块导入就拖 ctypes 进来。"""
+    import ctypes
+
+    class _INFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", ctypes.c_ulong),
+            ("fMask", ctypes.c_ulong),
+            ("hwnd", ctypes.c_void_p),
+            ("lpVerb", ctypes.c_wchar_p),
+            ("lpFile", ctypes.c_wchar_p),
+            ("lpParameters", ctypes.c_wchar_p),
+            ("lpDirectory", ctypes.c_wchar_p),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", ctypes.c_void_p),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", ctypes.c_wchar_p),
+            ("hkeyClass", ctypes.c_void_p),
+            ("dwHotKey", ctypes.c_ulong),
+            ("hIcon", ctypes.c_void_p),
+            ("hProcess", ctypes.c_void_p),
+        ]
+
+    return _INFO
+
+
+def open_default(path: str) -> bool:
+    """用系统默认程序打开，走 shell 的 **IDList** 语义。
+
+    为什么不用 `os.startfile`：它等价于 ShellExecute(路径)，交给「照片」的只是一个
+    孤立文件，同一文件夹里的上一张 / 下一张就翻不动。带上 SEE_MASK_INVOKEIDLIST
+    才是「在资源管理器里双击」那种带目录上下文的调用方式，看图软件才认得出同目录的
+    其它图片。失败再退回 startfile。
+    """
+    if not sys.platform.startswith("win"):
+        import subprocess
+
+        try:
+            subprocess.Popen(["open", path] if sys.platform == "darwin" else ["xdg-open", path])
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    import ctypes
+
+    target = os.path.normpath(path)
+    try:
+        info = _shell_execute_info()()
+        info.cbSize = ctypes.sizeof(info)
+        info.fMask = SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI
+        info.lpVerb = "open"
+        info.lpFile = target
+        info.lpDirectory = os.path.dirname(target)
+        info.nShow = SW_SHOWNORMAL
+        if ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606
+        return True
+    except Exception:  # noqa: BLE001
+        return False

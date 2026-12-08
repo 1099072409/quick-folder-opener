@@ -38,6 +38,7 @@ import hexview
 import ignore
 import linkscan
 import moveto
+import preview
 import organize
 import photo_rename
 import recyclebin
@@ -614,6 +615,33 @@ def main() -> int:
         "渲染出 img 标签",
         'src="help_images/' in helptext.render(with_image[0]),
     )
+
+    print("[preview]")
+    demo_image = os.path.join(tmp, "zoom.png")
+    from PySide6.QtGui import QColor, QImage
+
+    canvas = QImage(1200, 800, QImage.Format.Format_ARGB32)
+    canvas.fill(QColor("#3b7dd8"))
+    canvas.save(demo_image)
+    popup = preview.PreviewPopup()
+    popup.show_path(demo_image, __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(10, 10))
+    base = popup.image.pixmap().width()
+    check("图片按框缩到 760", base == 760)
+    popup.set_zoom(2.0)
+    check("放大后像素变大", popup.image.pixmap().width() > base)
+    check("信息行标出百分比", "200%" in popup.meta.text())
+    popup.set_zoom(0.1)
+    check("缩放下限被夹住", popup._zoom >= preview.ZOOM_MIN)
+    popup.set_zoom(1.0)
+    check("回到 100% 不留百分比", "%" not in popup.meta.text())
+    text_file = os.path.join(tmp, "readme.txt")
+    with open(text_file, "w", encoding="utf-8") as handle:
+        handle.write("hello\n" * 3)
+    popup.show_path(text_file, __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(10, 10))
+    check("文本走文本控件", popup.text.isVisible() and not popup.image_scroll.isVisible())
+    popup.set_zoom(3.0)
+    check("文本模式不接受缩放", abs(popup._zoom - 1.0) < 1e-3)
+    popup.hide()
 
     print("[helpdialog]")
     help_dialog = helpdialog.HelpDialog(None, "delete")

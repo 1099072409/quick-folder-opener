@@ -64,10 +64,14 @@ def open_in_explorer(path: str) -> None:
 
 
 def open_with_default(path: str) -> None:
+    """默认程序打开。Windows 上走带 IDList 的 ShellExecuteEx，
+    这样「照片」才认得同目录的其它图片，能用左右键翻页。"""
+    import shellops
+
+    if shellops.open_default(path):
+        return
     try:
-        if sys.platform.startswith("win"):
-            os.startfile(path)  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
+        if sys.platform == "darwin":
             subprocess.Popen(["open", path])
         else:
             subprocess.Popen(["xdg-open", path])

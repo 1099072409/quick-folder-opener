@@ -11,7 +11,14 @@ import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImageReader, QPainter, QPixmap
-from PySide6.QtWidgets import QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QPlainTextEdit,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 import pdfthumb
 import shellthumb
@@ -24,6 +31,9 @@ TEXT_EXTS = {
 }
 MAX_TEXT_BYTES = 300_000
 MAX_LINES = 300
+# 预览框最大显示区域（逻辑像素）；滚轮缩放以此为 100%
+FIT_WIDTH, FIT_HEIGHT = 760, 520
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.2, 8.0, 1.15
 
 
 class PreviewPopup(QWidget):
@@ -48,9 +58,22 @@ class PreviewPopup(QWidget):
         self.meta = QLabel(self.panel)
         self.meta.setObjectName("PreviewMeta")
 
-        self.image = QLabel(self.panel)
+        # 图片放进滚动区：放大后能拖着看，不放大时居中显示
+        self.image = QLabel()
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image.setMinimumSize(320, 220)
+        self.image_scroll = QScrollArea(self.panel)
+        self.image_scroll.setObjectName("PreviewScroll")
+        self.image_scroll.setWidget(self.image)
+        self.image_scroll.setWidgetResizable(False)
+        self.image_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.image_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_scroll.setFixedSize(320, 220)
+        self.image_scroll.viewport().installEventFilter(self)
+        self.image_scroll.installEventFilter(self)
+        self._source: QPixmap | None = None
+        self._base: QPixmap | None = None
+        self._zoom = 1.0
+        self._meta_text = ""
 
         self.text = QPlainTextEdit(self.panel)
         self.text.setReadOnly(True)
@@ -59,7 +82,7 @@ class PreviewPopup(QWidget):
 
         inner.addWidget(self.title)
         inner.addWidget(self.meta)
-        inner.addWidget(self.image, 1)
+        inner.addWidget(self.image_scroll, 1)
         inner.addWidget(self.text, 1)
 
         self.setStyleSheet(
@@ -71,6 +94,9 @@ class PreviewPopup(QWidget):
             }
             QLabel#PreviewTitle { color: #f2e9d8; font-weight: 600; }
             QLabel#PreviewMeta { color: #a99c86; }
+            QScrollArea#PreviewScroll, QScrollArea#PreviewScroll > QWidget > QWidget {
+                background: transparent; border: none;
+            }
             QPlainTextEdit {
                 background: transparent; border: none; color: #e8e2d6;
                 font-family: "Cascadia Mono", "Consolas", monospace;
@@ -92,26 +118,28 @@ class PreviewPopup(QWidget):
         except OSError:
             size, mtime = 0, ""
 
-        self.image.hide()
+        self.image_scroll.hide()
         self.text.hide()
         self.image.clear()
+        self._source = None
+        self._base = None
+        self._zoom = 1.0
+        self._meta_text = ""
 
         if os.path.isdir(path):
             try:
                 count = len(os.listdir(path))
             except OSError:
                 count = 0
-            self.meta.setText(f"文件夹 · {count} 项 · {mtime}")
-            self.image.setPixmap(self._folder_pixmap())
-            self.image.show()
+            self._set_meta(f"文件夹 · {count} 项 · {mtime}")
+            self._show_pixmap(self._folder_pixmap(), zoomable=False)
         elif ext in IMAGE_EXTS:
             pixmap = self._load_image(path)
             if pixmap is not None:
-                self.meta.setText(f"{pixmap.width()}×{pixmap.height()} · {_human(size)} · {mtime}")
-                self.image.setPixmap(pixmap)
-                self.image.show()
+                self._set_meta(f"{pixmap.width()}×{pixmap.height()} · {_human(size)} · {mtime}")
+                self._show_pixmap(pixmap)
             else:
-                self.meta.setText(f"图片读取失败 · {_human(size)}")
+                self._set_meta(f"图片读取失败 · {_human(size)}")
         elif ext == ".pdf":
             pages = pdfthumb.page_count(path)
             pixmap = pdfthumb.render_page(path, 760)
@@ -119,40 +147,109 @@ class PreviewPopup(QWidget):
                 pixmap = shellthumb.shell_thumbnail(path, 900)
             if pixmap is not None:
                 page_text = f"{pages} 页 · " if pages else ""
-                self.meta.setText(f"PDF · {page_text}{_human(size)} · {mtime}")
-                self.image.setPixmap(pixmap)
-                self.image.show()
+                self._set_meta(f"PDF · {page_text}{_human(size)} · {mtime}")
+                self._show_pixmap(pixmap)
             else:
-                self.meta.setText(f"PDF · {_human(size)} · {mtime}（无法生成预览）")
+                self._set_meta(f"PDF · {_human(size)} · {mtime}（无法生成预览）")
         elif ext in shellthumb.DOC_EXTS:
             pixmap = shellthumb.shell_thumbnail(path, 900)
             if pixmap is not None:
-                self.meta.setText(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
-                self.image.setPixmap(pixmap)
-                self.image.show()
+                self._set_meta(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
+                self._show_pixmap(pixmap)
             else:
-                self.meta.setText(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
-                self.image.setPixmap(self._file_pixmap(name))
-                self.image.show()
+                self._set_meta(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
+                self._show_pixmap(self._file_pixmap(name), zoomable=False)
         elif ext in TEXT_EXTS:
-            self.meta.setText(f"{_human(size)} · {mtime}")
+            self._set_meta(f"{_human(size)} · {mtime}")
             self.text.setPlainText(_read_text(path))
             self.text.show()
         else:
-            self.meta.setText(f"{ext or '文件'} · {_human(size)} · {mtime}")
-            self.image.setPixmap(self._file_pixmap(name))
-            self.image.show()
+            self._set_meta(f"{ext or '文件'} · {_human(size)} · {mtime}")
+            self._show_pixmap(self._file_pixmap(name), zoomable=False)
 
         self.adjustSize()
         self._place(anchor)
         self.show()
         self.raise_()
 
+    # ------------------------------------------------------------------ 缩放
+    def _set_meta(self, text: str) -> None:
+        self._meta_text = text
+        self.meta.setText(text)
+
+    def _show_pixmap(self, pixmap: QPixmap, zoomable: bool = True) -> None:
+        """装进预览框：先按 100% 缩到框里，滚轮再在此基础上缩放。"""
+        self._zoomable = zoomable
+        self._zoom = 1.0
+        self._source = pixmap
+        if pixmap.width() > FIT_WIDTH or pixmap.height() > FIT_HEIGHT:
+            self._base = pixmap.scaled(
+                FIT_WIDTH,
+                FIT_HEIGHT,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        else:
+            self._base = pixmap
+        self.image_scroll.setFixedSize(
+            max(320, self._base.width()), max(220, self._base.height())
+        )
+        self.image_scroll.show()
+        self._apply_zoom()
+
+    def _apply_zoom(self) -> None:
+        if self._base is None:
+            return
+        if abs(self._zoom - 1.0) < 1e-3:
+            shown = self._base
+        else:
+            shown = self._base.scaled(
+                max(1, int(self._base.width() * self._zoom)),
+                max(1, int(self._base.height() * self._zoom)),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        self.image.setPixmap(shown)
+        self.image.resize(shown.size())
+        if self._zoomable and abs(self._zoom - 1.0) >= 1e-3:
+            self.meta.setText(f"{self._meta_text} · {int(round(self._zoom * 100))}%")
+        else:
+            self.meta.setText(self._meta_text)
+
+    def set_zoom(self, zoom: float) -> None:
+        if self._base is None or not getattr(self, "_zoomable", True):
+            return
+        zoom = max(ZOOM_MIN, min(ZOOM_MAX, float(zoom)))
+        if abs(zoom - self._zoom) < 1e-3:
+            return
+        self._zoom = zoom
+        self._apply_zoom()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if self._base is None or not getattr(self, "_zoomable", True):
+            return super().wheelEvent(event)
+        delta = event.angleDelta().y()
+        if not delta:
+            return super().wheelEvent(event)
+        self.set_zoom(self._zoom * (ZOOM_STEP if delta > 0 else 1 / ZOOM_STEP))
+        event.accept()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        """滚轮落在图片/滚动区上也要缩放，不能让它变成滚动。"""
+        if event.type() == QEvent.Type.Wheel and obj in (
+            self.image_scroll,
+            self.image_scroll.viewport(),
+            self.image,
+        ):
+            self.wheelEvent(event)
+            return True
+        return super().eventFilter(obj, event)
+
     def _load_image(self, path: str) -> QPixmap | None:
         reader = QImageReader(path)
         reader.setAutoTransform(True)
         size = reader.size()
-        limit_w, limit_h = 760, 520
+        limit_w, limit_h = 2000, 1600
         if size.isValid() and (size.width() > limit_w or size.height() > limit_h):
             reader.setScaledSize(size.scaled(limit_w, limit_h, Qt.AspectRatioMode.KeepAspectRatio))
         image = reader.read()

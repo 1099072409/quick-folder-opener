@@ -131,7 +131,9 @@ class _Pane(QWidget):
         if path and os.path.isdir(path):
             self.navigate(path)
         elif path:
-            os.startfile(path)  # noqa: S606
+            import shellops
+
+            shellops.open_default(path)
 
     def _row_path(self, row: int) -> str:
         item = self.table.item(row, 0)
