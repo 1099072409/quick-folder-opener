@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QButtonGroup,
     QFileSystemModel,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -418,26 +417,15 @@ class MainWindow(QMainWindow):
         self._content_viewport = self.scroll.viewport()
         self._content_viewport.installEventFilter(self)
 
+        # 卡片画布：没有 QGridLayout，位置由 cardlayout 按列数流式算，
+        # 大小由用户拖右下角抓手定；这样「改大小」不会和布局打架。
         self.grid_host = QWidget()
         self.grid_host.setObjectName("GridHost")
-        self.grid = QGridLayout(self.grid_host)
-        self.grid.setContentsMargins(6, 6, 6, 6)
-        self.grid.setSpacing(10)
+        self.scroll.setWidget(self.grid_host)
 
-        # 自由布局用的画布：没有布局，卡片按绝对坐标摆
-        self.free_host = QWidget()
-        self.free_host.setObjectName("FreeHost")
-        self.canvas_stack = QStackedWidget()
-        self.canvas_stack.addWidget(self.grid_host)
-        self.canvas_stack.addWidget(self.free_host)
-        self.scroll.setWidget(self.canvas_stack)
+        import cardlayout
 
-        import freelayout
-
-        self.free_layout = freelayout.FreeLayout(self, self.free_host)
-        self.free_mode = bool(self._state.get("free_layout", True))
-        self.free_layout.set_enabled(self.free_mode)
-        self.canvas_stack.setCurrentIndex(1 if self.free_mode else 0)
+        self.card_layout = cardlayout.CardLayout(self, self.grid_host)
 
         self.empty_page = self._build_empty_page()
         self.stack.addWidget(self.scroll)
@@ -622,7 +610,6 @@ class MainWindow(QMainWindow):
         previous = self.current_workspace
         if previous is not None:
             for tile in previous.tiles:
-                self.grid.removeWidget(tile)
                 tile.hide()
         self._ws_index = index
         workspace = self.workspaces[index]
@@ -800,7 +787,6 @@ class MainWindow(QMainWindow):
         index = workspace.tiles.index(tile)
         workspace.tiles.pop(index)
 
-        self.grid.removeWidget(tile)
         tile.setParent(None)
         tile.deleteLater()
 
@@ -866,7 +852,6 @@ class MainWindow(QMainWindow):
                     self._closed_workspaces.append(snapshot)
                     self._closed_workspaces = self._closed_workspaces[-10:]
             for tile in list(workspace.tiles):
-                self.grid.removeWidget(tile)
                 tile.setParent(None)
                 tile.deleteLater()
             workspace.tiles.clear()
@@ -921,7 +906,6 @@ class MainWindow(QMainWindow):
         self._closed_workspaces = self._closed_workspaces[-10:]
         for workspace in self.workspaces:
             for tile in list(workspace.tiles):
-                self.grid.removeWidget(tile)
                 tile.setParent(None)
                 tile.deleteLater()
             workspace.tiles.clear()
@@ -2068,13 +2052,27 @@ class MainWindow(QMainWindow):
             return True
         return super().eventFilter(obj, event)
 
+    def _columns_for(self, width: int, count: int) -> int:
+        """这一屏摆几列：单页恒 1，固定列数优先，否则按最小卡片宽度自动算。"""
+        import cardlayout
+
+        if self.mode == "single":
+            return 1
+        fixed = self.cols_lock
+        if self.layout_mode.startswith("cols:"):
+            try:
+                fixed = int(self.layout_mode.split(":", 1)[1])
+            except ValueError:
+                fixed = 0
+        auto = max(1, (width + cardlayout.GAP) // (self.min_tile_width + cardlayout.GAP))
+        return max(1, min(count, fixed or auto))
+
     def _reflow(self) -> None:
-        """核心自适应：按视口宽度算列数，按视口高度算卡片高度。"""
+        """核心自适应：算列数 → 卡片按列流式摆放；每张的大小由用户拖出来的尺寸决定。"""
         active_ids = {id(tile) for tile in self.tiles}
         for workspace in self.workspaces:
             for tile in workspace.tiles:
                 if id(tile) not in active_ids:
-                    self.grid.removeWidget(tile)
                     tile.hide()
         count = len(self.tiles)
         self.stack.setCurrentIndex(0 if count else 1)
@@ -2082,115 +2080,19 @@ class MainWindow(QMainWindow):
         if count == 0:
             self._last_layout_key = None
             return
-        if self.free_mode:
-            self._apply_free_layout()
-            return
 
         viewport = self.scroll.viewport().size()
-        gap = self.grid.spacing()
-        avail_w = max(160, viewport.width())
-        avail_h = max(120, viewport.height())
-
-        top_span = 0
-        if self.mode == "single":
-            cols, rows = 1, 1
-            height = avail_h
-        elif self.layout_mode == "top1" and count > 1:
-            # 上一下二：第一张横跨整行，其余两张一行
-            cols = 2
-            top_span = 2
-            rows = 1 + (count - 1 + cols - 1) // cols
-            height = avail_h if rows <= 1 else max(160, int(avail_h * ROW_RATIO))
-        else:
-            auto_cols = max(1, min(count, (avail_w + gap) // (self.min_tile_width + gap)))
-            fixed = self.cols_lock
-            if self.layout_mode.startswith("cols:"):
-                try:
-                    fixed = int(self.layout_mode.split(":", 1)[1])
-                except ValueError:
-                    fixed = 0
-            cols = min(count, fixed) if fixed else auto_cols
-            cols = max(1, min(cols, count))
-            rows = (count + cols - 1) // cols
-            if rows <= 1:
-                height = avail_h  # 一行铺满
-            else:
-                # 2 行起不再对半分：卡片固定 0.75 屏高，第二行露出一部分，靠滚动看全
-                height = max(160, int(avail_h * ROW_RATIO))
-
-        key = (count, cols, rows, height, self.mode, avail_w, self.layout_mode)
+        columns = self._columns_for(max(160, viewport.width()), count)
+        first_full = self.layout_mode == "top1" and count > 1
+        key = (count, columns, viewport.width(), self.mode, self.layout_mode)
         if key == self._last_layout_key:
             return
         self._last_layout_key = key
 
-        # 列拉伸先归零再按当前列数分配，保证每列等宽
-        self._max_cols = max(self._max_cols, cols)
-        for c in range(self._max_cols):
-            self.grid.setColumnStretch(c, 0)
-        for c in range(cols):
-            self.grid.setColumnStretch(c, 1)
-
-        for tile in self.tiles:
-            self.grid.removeWidget(tile)
-
-        for i, tile in enumerate(self.tiles):
-            if self.mode == "single" and i != self._active:
-                tile.hide()
-                continue
-            tile.show()
-            span = 1
-            if self.mode == "single":
-                row, col = 0, 0
-            elif top_span and i == 0:
-                row, col, span = 0, 0, top_span
-            elif top_span:
-                row, col = divmod(i - 1, cols)
-                row += 1
-            else:
-                row, col = divmod(i, cols)
-            self.grid.addWidget(tile, row, col, 1, span)
-            tile.setFixedHeight(height)
-
-        total_h = rows * height + gap * (rows - 1)
-        self.grid_host.setMinimumHeight(total_h)
-
-    def _apply_free_layout(self) -> None:
-        """自由布局：卡片挪到无布局画布上，按存过的坐标摆。"""
-        self.canvas_stack.setCurrentIndex(1)
-        for tile in self.tiles:
-            if tile.parent() is not self.free_host:
-                self.grid.removeWidget(tile)
-                tile.setParent(self.free_host)
-                tile.setMinimumSize(0, 0)
-                tile.setMaximumSize(16777215, 16777215)
-                tile.show()
-        self.free_layout.apply(self.tiles)
-        # 画布模式下「单页」照样只留当前那张
+        self.card_layout.apply(self.tiles, columns=columns, first_full=first_full)
         if self.mode == "single":
             for index, tile in enumerate(self.tiles):
                 tile.setVisible(index == self._active)
-
-    def set_free_mode(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        self.free_mode = enabled
-        self._state["free_layout"] = enabled
-        self.free_layout.set_enabled(enabled)
-        if not enabled:
-            for tile in self.tiles:
-                self.free_layout.detach(tile)
-                tile.setParent(self.grid_host)
-                tile.setMinimumSize(0, 0)
-                tile.setMaximumSize(16777215, 16777215)
-            self.canvas_stack.setCurrentIndex(0)
-        self._last_layout_key = None
-        self._reflow()
-        self._schedule_save()
-        self.status.showMessage(
-            "自由布局：拖卡片头部摆放，拖右下角改大小，靠近边缘会吸附"
-            if enabled
-            else "已回到自动网格排布",
-            4000,
-        )
 
     def _on_status_message(self, text: str) -> None:
         # 没有提示时把状态栏整条收起，把高度还给内容区
@@ -2398,12 +2300,6 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(key == current_form)
             action.triggered.connect(lambda _checked=False, k=key: self._set_form(k))
-
-        style_menu.addSeparator()
-        free_action = style_menu.addAction("画布模式（卡片可拖动 / 拖右下角改大小）")
-        free_action.setCheckable(True)
-        free_action.setChecked(bool(self.free_mode))
-        free_action.triggered.connect(self.set_free_mode)
 
         layout_menu = style_menu.addMenu("自动网格的列数")
         for label, mode in (

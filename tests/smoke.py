@@ -30,7 +30,7 @@ import exportlist
 import fileops
 import filetools
 import fingerprint
-import freelayout
+import cardlayout
 import folderdupes
 import foldersize
 import foldertemplate
@@ -621,7 +621,7 @@ def main() -> int:
         'src="help_images/' in helptext.render(with_image[0]),
     )
 
-    print("[freelayout]")
+    print("[cardlayout]")
     canvas = QWidget()
     canvas.resize(1000, 700)
 
@@ -640,22 +640,25 @@ def main() -> int:
         def _schedule_save(self) -> None:
             pass
 
-    free = freelayout.FreeLayout(_StubWindow(), canvas)
-    tile = QWidget(canvas)
-    tile.resize(300, 200)
-    tile.move(40, 30)
-    tile.header = QWidget(tile)
-    tile.current_path = os.path.join(tmp, "free")
-    free.attach(tile)
-    check("挂上后有右下角抓手", getattr(tile, "_grip", None) is not None)
-    x, y, gx, gy = free._snap(tile, 6, 5)
-    check("靠近左上角吸附到 0", (x, y) == (0, 0) and (gx, gy) == (0, 0))
-    x, y, gx, gy = free._snap(tile, 300, 300)
-    check("远离边缘不吸附", (x, y) == (300, 300) and gx is None and gy is None)
-    width, height, gx, gy = free._snap_size(tile, 955, 500)
-    check("拖右下角贴右边吸附", width == 1000 - tile.x() and gx == 1000)
-    free.detach(tile)
-    check("摘掉后不再管它", tile not in free._tiles)
+    layout = cardlayout.CardLayout(_StubWindow(), canvas)
+    tiles = []
+    for index in range(3):
+        tile = QWidget(canvas)
+        tile.current_path = os.path.join(tmp, f"card-{index}")
+        tiles.append(tile)
+    layout.apply(tiles, columns=2)
+    check("三张卡片都挂上抓手", all(getattr(t, "_grip", None) for t in tiles))
+    check("两列：第一张在左上", (tiles[0].x(), tiles[0].y()) == (8, 8))
+    check("两列：第二张在第一张右边", tiles[1].x() > tiles[0].x() and tiles[1].y() == 8)
+    check("两列：第三张换行", tiles[2].y() > tiles[0].y())
+    width, height = layout.size_of(tiles[0], 400)
+    check("没存过就用默认宽高", width == 400 and height == cardlayout.DEFAULT_H)
+    tiles[0].resize(500, 300)
+    layout._save(tiles[0])
+    width, height = layout.size_of(tiles[0], 400)
+    check("拖过之后记住尺寸", (width, height) == (500, 300))
+    layout.detach(tiles[0])
+    check("摘掉后不再管它", tiles[0] not in layout._tiles)
 
     print("[image_viewer]")
     check("认图片扩展名", image_viewer.is_image("a.PNG") and not image_viewer.is_image("a.txt"))

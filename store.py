@@ -101,6 +101,10 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
+    # 截图 / 压测这类脚本设了 QFO_NO_SAVE 就绝不落盘：
+    # 否则一次演示状态就把用户真实的组和卡片覆盖掉了（真出过事）
+    if os.environ.get("QFO_NO_SAVE"):
+        return
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(DATA_DIR), suffix=".tmp")
