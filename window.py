@@ -42,6 +42,7 @@ from properties import PropertiesDialog
 from shortcut_panel import ShortcutPanel
 import hotkey as hotkey_mod
 import shellmenu
+import shellops
 from infopanel import InfoPanel
 from transfer_queue import TransferQueue
 import store
@@ -222,6 +223,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._build_shortcuts()
+        self._apply_open_mode()
         self._restore_session()
         self._refresh_bookmarks()
         self._refresh_snapshot_timer()
@@ -2146,6 +2148,19 @@ class MainWindow(QMainWindow):
         self.counter.setVisible(self.width() >= 880)
 
     # ================================================================== 菜单
+    def _toggle_open_via_explorer(self, checked: bool) -> None:
+        """默认用 explorer.exe 代打开：只有这条路「照片」才认得出同目录的图。
+
+        关掉就退回 ShellExecuteEx（开得更直接，但照片不能翻上下张）。
+        """
+        self._state["open_via_explorer"] = bool(checked)
+        shellops.set_via_explorer(bool(checked))
+        self._schedule_save()
+        self.status.showMessage(
+            "已改用资源管理器代打开（图片能翻页）" if checked else "已改回直接打开",
+            3000,
+        )
+
     def _rebuild_settings_menu(self) -> None:
         """设置菜单：按「文件 / 工具 / 收藏 / 外观 / 系统」分组，别把入口堆成一条长列表。"""
         menu = self.settings_menu
@@ -2179,6 +2194,11 @@ class MainWindow(QMainWindow):
             action.setChecked(current_policy == key)
             action.triggered.connect(lambda _c=False, k=key: self._set_conflict_policy(k))
         file_menu.addSeparator()
+        file_menu.addSeparator()
+        via = file_menu.addAction("用资源管理器代打开（图片可翻页）")
+        via.setCheckable(True)
+        via.setChecked(bool(self._state.get("open_via_explorer", True)))
+        via.triggered.connect(self._toggle_open_via_explorer)
         file_menu.addAction("备份与恢复…", self.open_backup_dialog)
 
         # ---------- 工具 ----------
@@ -3349,6 +3369,9 @@ class MainWindow(QMainWindow):
             tile.set_view_mode(view_mode)
         self.model.setRootPath(norm)
         return tile
+
+    def _apply_open_mode(self) -> None:
+        shellops.set_via_explorer(bool(self._state.get("open_via_explorer", True)))
 
     def _restore_session(self) -> None:
         geometry = self._state.get("geometry") or ""

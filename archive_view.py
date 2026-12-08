@@ -162,9 +162,9 @@ class ArchiveView(QWidget):
         except (OSError, KeyError, zipfile.BadZipFile) as exc:
             self.tile.notice.emit(f"解压失败：{exc}")
             return
-        from shellops import open_with_default
+        from shellops import open_default
 
-        open_with_default(target)
+        open_default(target)
         self.tile.notice.emit(f"已解压到临时目录并打开：{os.path.basename(target)}")
 
     def cleanup(self) -> None:

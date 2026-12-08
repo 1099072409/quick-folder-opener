@@ -525,26 +525,52 @@ def _shell_execute_info():
     return _INFO
 
 
-def open_default(path: str) -> bool:
-    """用系统默认程序打开，走 shell 的 **IDList** 语义。
+# 用 explorer.exe 代打开（照片才有「上一张 / 下一张」）；设置里可关
+VIA_EXPLORER = True
 
-    为什么不用 `os.startfile`：它等价于 ShellExecute(路径)，交给「照片」的只是一个
-    孤立文件，同一文件夹里的上一张 / 下一张就翻不动。带上 SEE_MASK_INVOKEIDLIST
-    才是「在资源管理器里双击」那种带目录上下文的调用方式，看图软件才认得出同目录的
-    其它图片。失败再退回 startfile。
+
+def set_via_explorer(flag: bool) -> None:
+    global VIA_EXPLORER
+    VIA_EXPLORER = bool(flag)
+
+
+def open_default(path: str, via_explorer: bool | None = None) -> bool:
+    """用系统默认程序打开。
+
+    为什么绕道 explorer.exe：Windows「照片」的上一张 / 下一张不是它自己扫目录，
+    而是靠激活时附带的一组「同目录文件」（UWP 的 NeighboringFiles）。只有从资源管理器
+    发起才会带这组东西；我们直接 ShellExecute 时它是空的，所以箭头按了没反应
+    （`os.startfile`、`ShellExecuteEx` 都一样，加了 SEE_MASK_INVOKEIDLIST 也不行）。
+    让 explorer.exe 去开，等于「在资源管理器里双击」，照片才会给缩略图条。
+    拿不到就依次退回 IDList 版 ShellExecuteEx 和 startfile。
     """
+    target = os.path.normpath(path)
+    if not os.path.exists(target):
+        _log(f"open_default 目标不存在 {target}")
+        return False
+
     if not sys.platform.startswith("win"):
         import subprocess
 
         try:
-            subprocess.Popen(["open", path] if sys.platform == "darwin" else ["xdg-open", path])
+            subprocess.Popen(["open", target] if sys.platform == "darwin" else ["xdg-open", target])
             return True
         except Exception:  # noqa: BLE001
             return False
 
+    import subprocess
+
+    use_explorer = VIA_EXPLORER if via_explorer is None else bool(via_explorer)
+    if use_explorer:
+        try:
+            subprocess.Popen(["explorer.exe", target], close_fds=True)
+            _log(f"open_default explorer  {target}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            _log(f"open_default explorer 失败：{exc}")
+
     import ctypes
 
-    target = os.path.normpath(path)
     try:
         info = _shell_execute_info()()
         info.cbSize = ctypes.sizeof(info)
@@ -554,12 +580,15 @@ def open_default(path: str) -> bool:
         info.lpDirectory = os.path.dirname(target)
         info.nShow = SW_SHOWNORMAL
         if ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+            _log(f"open_default shellex  {target}")
             return True
     except Exception:  # noqa: BLE001
         pass
 
     try:
         os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606
+        _log(f"open_default startfile {target}")
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _log(f"open_default 全部失败：{exc}")
         return False

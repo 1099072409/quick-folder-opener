@@ -39,6 +39,7 @@ import ignore
 import linkscan
 import moveto
 import preview
+import shellops
 import organize
 import photo_rename
 import recyclebin
@@ -614,6 +615,13 @@ def main() -> int:
     check(
         "渲染出 img 标签",
         'src="help_images/' in helptext.render(with_image[0]),
+    )
+
+    print("[shellops]")
+    check("默认打开接口存在", callable(getattr(shellops, "open_default", None)))
+    check(
+        "不存在的路径直接返回 False",
+        shellops.open_default(os.path.join(tmp, "没有这个文件.png")) is False,
     )
 
     print("[preview]")
