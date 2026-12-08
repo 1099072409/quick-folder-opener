@@ -2082,14 +2082,25 @@ class MainWindow(QMainWindow):
             return
 
         viewport = self.scroll.viewport().size()
-        columns = self._columns_for(max(160, viewport.width()), count)
+        avail_w = max(160, viewport.width())
+        avail_h = max(120, viewport.height())
+        columns = self._columns_for(avail_w, count)
         first_full = self.layout_mode == "top1" and count > 1
-        key = (count, columns, viewport.width(), self.mode, self.layout_mode)
+        rows = 1 if self.mode == "single" else (count + columns - 1) // columns
+        if self.mode == "single":
+            height = avail_h
+        elif rows <= 1:
+            height = avail_h            # 一行铺满，和以前一样
+        else:
+            height = max(160, int(avail_h * ROW_RATIO))
+        key = (count, columns, avail_w, avail_h, self.mode, self.layout_mode)
         if key == self._last_layout_key:
             return
         self._last_layout_key = key
 
-        self.card_layout.apply(self.tiles, columns=columns, first_full=first_full)
+        self.card_layout.apply(
+            self.tiles, columns=columns, first_full=first_full, default_height=height
+        )
         if self.mode == "single":
             for index, tile in enumerate(self.tiles):
                 tile.setVisible(index == self._active)

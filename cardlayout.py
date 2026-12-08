@@ -90,8 +90,18 @@ class CardLayout(QObject):
             grip.raise_()
 
     # ------------------------------------------------------------------ 排布
-    def apply(self, tiles: list, columns: int = 1, first_full: bool = False) -> None:
-        """按列数流式摆放；每张卡片用自己的宽高（存过的优先）。"""
+    def apply(
+        self,
+        tiles: list,
+        columns: int = 1,
+        first_full: bool = False,
+        default_height: int = DEFAULT_H,
+    ) -> None:
+        """按列数流式摆放；每张卡片用自己的宽高（存过的优先）。
+
+        `default_height` 由窗口按视口高度算好传进来——「没拖过」的卡片要和
+        原来的自动排布一样铺满一屏，不要固定成一个比窗口矮很多的高度。
+        """
         for stale in [tile for tile in self._tiles if tile not in tiles]:
             self.detach(stale)
         for tile in tiles:
@@ -105,7 +115,7 @@ class CardLayout(QObject):
 
         x, y, row_h = PAD, PAD, 0
         for index, tile in enumerate(tiles):
-            width, height = self.size_of(tile, col_w)
+            width, height = self.size_of(tile, col_w, default_height)
             if first_full and index == 0:
                 width = full_w
             if x > PAD and x + width > area.width() - PAD:
@@ -121,7 +131,7 @@ class CardLayout(QObject):
             row_h = max(row_h, height)
         self._update_host(tiles)
 
-    def size_of(self, tile, default_w: int) -> tuple[int, int]:
+    def size_of(self, tile, default_w: int, default_h: int = DEFAULT_H) -> tuple[int, int]:
         store = getattr(self.window, "_state", {}).get("card_size") or {}
         value = store.get(self._key(tile))
         if isinstance(value, (list, tuple)) and len(value) == 2:
@@ -129,7 +139,7 @@ class CardLayout(QObject):
                 return max(MIN_W, int(value[0])), max(MIN_H, int(value[1]))
             except (TypeError, ValueError):
                 pass
-        return max(MIN_W, default_w), DEFAULT_H
+        return max(MIN_W, default_w), max(MIN_H, default_h)
 
     def _update_host(self, tiles=None) -> None:
         from PySide6.QtCore import QSize
