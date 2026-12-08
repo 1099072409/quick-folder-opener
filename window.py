@@ -359,6 +359,8 @@ class MainWindow(QMainWindow):
         self.settings_btn.setMenu(self.settings_menu)
 
         self.shortcut_btn = self._tool_button("?", "点开：使用说明（F1）　悬停：快捷键一览")
+        # #Tool 的 padding 是 5px 10px，24px 宽的按钮会把「?」挤掉，这里单独归零
+        self.shortcut_btn.setStyleSheet("QToolButton { padding: 0px; }")
         self.shortcut_btn.setFixedSize(24, 26)
         self.shortcut_btn.setCursor(Qt.CursorShape.ArrowCursor)
         self.shortcut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -387,10 +389,11 @@ class MainWindow(QMainWindow):
         tool_row.addWidget(self.cols_btn)
         tool_row.addWidget(self.sort_btn)
         tool_row.addStretch(1)
-        tool_row.addWidget(self.settings_btn)
-        tool_row.addWidget(self.shortcut_btn)
 
         bar_layout.addWidget(self.tool_scroll, 1)
+        # 「设置」「?」不放进可横向滚动的工具条：窗口窄的时候滚出去就点不到了
+        bar_layout.addWidget(self.settings_btn, 0)
+        bar_layout.addWidget(self.shortcut_btn, 0)
         bar_layout.addWidget(self.counter, 0)
 
         # ---------- 右侧信息栏 ----------

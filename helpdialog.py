@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import (
@@ -26,6 +28,9 @@ from PySide6.QtWidgets import (
 
 import helptext
 
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+
 class HelpDialog(QDialog):
     def __init__(
         self,
@@ -41,7 +46,7 @@ class HelpDialog(QDialog):
         self.style_name = style
         self.setWindowFlag(Qt.WindowType.Window, True)
         self.setWindowTitle("使用说明")
-        self.resize(940, 660)
+        self.resize(1010, 700)
         self.setModal(False)
         self._current: dict | None = None
 
@@ -81,6 +86,8 @@ class HelpDialog(QDialog):
         self.view.setOpenExternalLinks(False)
         self.view.setOpenLinks(False)
         self.view.document().setDocumentMargin(14)
+        # 正文里的配图是相对路径（help_images/xx.png），从程序目录找
+        self.view.setSearchPaths([BASE])
         self.view.document().setDefaultStyleSheet(self._doc_css())
         body.addWidget(self.view, 1)
         layout.addLayout(body, 1)
@@ -117,6 +124,11 @@ class HelpDialog(QDialog):
         dark = base.lightness() < 128
         block = base.lighter(118) if dark else base.darker(106)
         soft = base.lighter(140) if dark else base.darker(112)
+        muted = QColor(
+            (QColor(ink).red() + base.red()) // 2,
+            (QColor(ink).green() + base.green()) // 2,
+            (QColor(ink).blue() + base.blue()) // 2,
+        )
         return (
             f"h2 {{ font-size: 15pt; color: {ink}; margin: 0 0 12px 0; }}\n"
             f"p {{ margin: 7px 0; line-height: 160%; color: {ink}; }}\n"
@@ -125,6 +137,8 @@ class HelpDialog(QDialog):
             f"code {{ background-color: {soft.name()}; }}\n"
             f"blockquote {{ background-color: {block.name()}; margin: 10px 0 10px 4px; }}\n"
             f"b {{ color: {ink}; }}\n"
+            f"img {{ margin: 2px 0 0 0; }}\n"
+            f"p.cap {{ color: {muted.name()}; font-size: 9pt; margin: 4px 0 14px 0; }}\n"
         )
 
     def _build_tree(self) -> None:
