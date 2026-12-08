@@ -572,6 +572,12 @@ def main() -> int:
         backupdata.store.STATE_FILE = _old_state
         _shutil.rmtree(bk_root, ignore_errors=True)
 
+    def _image_width(path: str) -> int:
+        from PySide6.QtGui import QImage
+
+        image = QImage(path)
+        return image.width()
+
     print("[helptext]")
     entries = helptext.topics()
     check("条目够多", len(entries) >= 40)
@@ -594,12 +600,16 @@ def main() -> int:
     # 配图：声明了就必须真有文件，否则说明窗口里是一片空白框
     image_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "help_images")
     with_image = [t for t in entries if t.get("image")]
-    check("有配图条目", len(with_image) >= 3)
+    check("每条都有配图", len(with_image) == len(entries))
     check(
         "配图文件都在",
         all(os.path.isfile(os.path.join(image_root, t["image"])) for t in with_image),
     )
     check("配图都带图注", all(t.get("caption") for t in with_image))
+    check(
+        "配图都是高清（≥700px 宽）",
+        all(_image_width(os.path.join(image_root, t["image"])) >= 700 for t in with_image),
+    )
     check(
         "渲染出 img 标签",
         'src="help_images/' in helptext.render(with_image[0]),

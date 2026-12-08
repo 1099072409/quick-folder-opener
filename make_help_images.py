@@ -19,6 +19,8 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 DEMO = os.path.join("C:\\", "快捷文件夹演示")
 OUT = os.path.join(BASE, "help_images")
 
+# 2 倍渲染：说明窗口里按 720 逻辑像素显示，实际存 1440 像素，缩放后文字才不糊
+SCALE = 2
 STYLE = "gruvbox-material"
 FONT_SIZE = 10
 FONT_NAME = "Microsoft YaHei UI"
@@ -36,7 +38,7 @@ def _demo_files() -> None:
     roots = {
         "项目": ["2026 Q4 方案", "评审记录", "旧版归档"],
         "素材": ["图片", "字体", "图标"],
-        "下载": [],
+        "下载": ["空目录", "旧版归档备份"],
     }
     for root, subs in roots.items():
         os.makedirs(os.path.join(DEMO, root), exist_ok=True)
@@ -52,7 +54,11 @@ def _demo_files() -> None:
         "素材/图片": ["banner.png", "screenshot.png", "photo-01.png", "photo-02.png"],
         "素材/字体": ["说明.txt"],
         "素材/图标": ["logo.svg"],
-        "下载": ["安装包.exe", "说明书.pdf", "数据.csv", "readme.txt"],
+        "下载": [
+            "安装包.exe", "说明书.pdf", "数据.csv", "readme.txt", "README.txt",
+            "安装包.zip",
+        ],
+        "下载/旧版归档备份": ["v1 备份.zip", "说明.txt"],
     }
     for folder, names in files.items():
         for name in names:
@@ -61,6 +67,25 @@ def _demo_files() -> None:
                 continue  # 图片单独画
             with open(path, "wb") as handle:
                 handle.write(b"demo\n")
+
+    # 压缩包内浏览要真 zip 才打得开
+    import zipfile
+
+    with zipfile.ZipFile(os.path.join(DEMO, "下载", "安装包.zip"), "w") as archive:
+        archive.writestr("readme.txt", "安装说明：双击 setup.exe 一路下一步。")
+        archive.writestr("setup.exe", "demo")
+        archive.writestr("docs/更新日志.md", "- 修复了若干问题\n")
+        archive.writestr("docs/许可证.txt", "MIT")
+
+    # 体检 / 大文件清单要有「真问题」才看得出效果
+    big = os.path.join(DEMO, "下载", "视频素材.mp4")
+    with open(big, "wb") as handle:
+        handle.write(b"\0" * (20 * 1024 * 1024))
+
+    # 重复文件夹检测要有「真重复」才看得出效果
+    for name in ("v1 备份.zip", "说明.txt"):
+        with open(os.path.join(DEMO, "项目", "旧版归档", name), "wb") as handle:
+            handle.write(b"same-content\n")
 
     # 画几张彩色图，缩略图视图才不是一片灰
     colors = [
@@ -78,6 +103,7 @@ def _demo_files() -> None:
         ("素材/图片/photo-02.png", "Photo 02"),
         ("素材/配色参考.png", "Palette"),
         ("素材/封面图.png", "Cover"),
+        ("素材/图片/banner 副本.png", "Banner"),
     ]
     for index, (rel, caption) in enumerate(pics):
         first, second = colors[index % len(colors)]
@@ -209,11 +235,38 @@ def _legend(painter, lines: list[str], top: int, width: int, ink: str, bg: str) 
 
 
 def _canvas(width: int, height: int, bg: str):
+    """按 SCALE 倍建画布，painter 预先缩放：调用方一律用逻辑坐标画。"""
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    image = QImage(width, height, QImage.Format.Format_ARGB32)
+    image = QImage(width * SCALE, height * SCALE, QImage.Format.Format_ARGB32)
     image.fill(QColor(bg))
-    return image, QPainter(image)
+    painter = QPainter(image)
+    painter.scale(SCALE, SCALE)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    return image, painter
+
+
+def _render_widget(widget):
+    """把控件按 SCALE 倍重绘一遍：文字是重新排版的，不是放大位图。"""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QImage, QPainter
+
+    width, height = widget.width(), widget.height()
+    image = QImage(width * SCALE, height * SCALE, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    painter.scale(SCALE, SCALE)
+    widget.render(painter, QPoint(0, 0))
+    painter.end()
+    return image
+
+
+def _logical_size(image) -> tuple[int, int]:
+    """2 倍图换算回逻辑尺寸，排版仍按逻辑像素算。"""
+    return image.width() // SCALE, image.height() // SCALE
 
 
 def _window_point(widget, reference) -> tuple[int, int]:
@@ -264,14 +317,15 @@ def _compose(image, marks, legend, out_name: str) -> None:
     编号一律放在左边距里、按元素所在行垂直对齐：
     放在框角上必然和别的按钮打架（卡片头部一排按钮挨得太近）。
     """
-    from PySide6.QtCore import QPoint
+    from PySide6.QtCore import QPoint, QRectF
     from PySide6.QtGui import QColor, QPen
 
     legend_rows = (len(legend) + 1) // 2
-    canvas_w = image.width() + PAD_LEFT + 14
-    canvas_h = image.height() + PAD_TOP + 12 + legend_rows * LEGEND_ROW + 6
+    img_w, img_h = _logical_size(image)
+    canvas_w = img_w + PAD_LEFT + 14
+    canvas_h = img_h + PAD_TOP + 12 + legend_rows * LEGEND_ROW + 6
     canvas, painter = _canvas(canvas_w, canvas_h, _bg_color())
-    painter.drawImage(PAD_LEFT, PAD_TOP, image)
+    painter.drawImage(QRectF(PAD_LEFT, PAD_TOP, img_w, img_h), image)
     ink = _ink_color()
     for rect, number in marks:
         if rect is None:
@@ -284,7 +338,7 @@ def _compose(image, marks, legend, out_name: str) -> None:
     _legend(
         painter,
         legend,
-        PAD_TOP + image.height() + 10,
+        PAD_TOP + img_h + 10,
         canvas_w,
         ink,
         _bg_color(),
@@ -295,18 +349,15 @@ def _compose(image, marks, legend, out_name: str) -> None:
 
 def shot_window(raw: bool = False) -> None:
     """主窗口全景：工具栏 / 组标签 / 卡片 / 状态栏。"""
-    from PySide6.QtGui import QImage
-
     folders = [os.path.join(DEMO, "项目"), os.path.join(DEMO, "素材")]
     window = _main_window(folders, size=(1000, 680))
     window.status.showMessage("已添加 2 个文件夹 · 拖窗口边缘可以改大小，列数会自动重排", 0)
     _settle(0.3)
-    pixmap = window.grab()
+    image = _render_widget(window)
     if raw:
-        pixmap.save(os.path.join(OUT, "_raw_window.png"))
+        image.save(os.path.join(OUT, "_raw_window.png"))
         return
 
-    image = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
     legend = [
         "① 组标签：一个组一个标签，Ctrl+T 新建，右键能改名",
         "② 工具栏：添加文件夹、常用、备份、平铺/列数/排序，最右是设置和 ?",
@@ -324,16 +375,13 @@ def shot_window(raw: bool = False) -> None:
 
 def shot_card(raw: bool = False) -> None:
     """单张卡片特写：头部各个按钮、筛选框、底部计数。"""
-    from PySide6.QtGui import QImage
-
     window = _main_window([os.path.join(DEMO, "项目")], size=(720, 430))
     tile = window.tiles[0]
-    pixmap = tile.grab()
+    image = _render_widget(tile)
     if raw:
-        pixmap.save(os.path.join(OUT, "_raw_card.png"))
+        image.save(os.path.join(OUT, "_raw_card.png"))
         return
 
-    image = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
     legend = [
         "① 头部：← → ↑ 导航、地址栏、▤ 视图、⋯ 更多、✕ 关闭",
         "② 筛选：只留名字匹配的项，不动磁盘上的文件",
@@ -372,15 +420,18 @@ def shot_views(raw: bool = False) -> None:
         tile.set_view_mode(mode)
         for _ in range(4):
             QApplication.processEvents()
-        shot = tile.grab()
+        shot = _render_widget(tile)
         # 下面一大片是空白，裁掉，四宫格才不显空
-        shots.append(shot.copy(0, 0, shot.width(), min(300, shot.height())))
+        shots.append(
+            shot.copy(0, 0, shot.width(), min(300 * SCALE, shot.height()))
+        )
     if raw:
         for index, pixmap in enumerate(shots):
             pixmap.save(os.path.join(OUT, f"_raw_view_{index}.png"))
         return
 
-    cell_w, cell_h = shots[0].width() // 2 + 4, shots[0].height() // 2 + 4
+    first_w, first_h = _logical_size(shots[0])
+    cell_w, cell_h = first_w // 2 + 4, first_h // 2 + 4
     pad = 16
     label_h = 26
     canvas_w = pad * 2 + cell_w * 2 + pad
@@ -400,12 +451,15 @@ def shot_views(raw: bool = False) -> None:
             label,
         )
         scaled = pixmap.scaled(
-            cell_w,
-            cell_h,
+            cell_w * SCALE,
+            cell_h * SCALE,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        painter.drawPixmap(x, y + label_h, scaled)
+        painter.drawImage(
+            QRectF(x, y + label_h, scaled.width() / SCALE, scaled.height() / SCALE),
+            scaled,
+        )
     painter.end()
     canvas.save(os.path.join(OUT, "03_views.png"))
 
@@ -432,16 +486,61 @@ def _cleanup_demo() -> None:
         pass
 
 
+def _no_save_state(*_args, **_kwargs) -> None:
+    """截图时绝不写回真实配置：否则演示路径会顶掉用户自己的组和卡片。"""
+
+
+def _context(window) -> dict:
+    demo = DEMO
+    files = {
+        "docx": os.path.join(demo, "项目", "需求说明.docx"),
+        "xlsx": os.path.join(demo, "项目", "预算表.xlsx"),
+        "zip": os.path.join(demo, "下载", "安装包.zip"),
+        "image": os.path.join(demo, "素材", "图片", "banner.png"),
+    }
+    return {
+        "demo": demo,
+        "p": {
+            "项目": os.path.join(demo, "项目"),
+            "素材": os.path.join(demo, "素材"),
+            "下载": os.path.join(demo, "下载"),
+        },
+        "files": files,
+        "window": window,
+        "tiles": list(window.tiles),
+    }
+
+
 def main() -> int:
     raw = "--raw" in sys.argv
     os.makedirs(OUT, exist_ok=True)
     _app()
     _demo_files()
+
+    # 截图用的窗口绝不能把演示路径写回 userdata/state.json
+    import store
+    import window as window_module
+
+    store.save_state = _no_save_state
+    window_module.save_state = _no_save_state
+
     for shot in (shot_window, shot_card, shot_views):
         shot(raw)
         print("ok", shot.__name__)
-    if "--keep-demo" not in sys.argv:
+
+    if not raw:
+        import help_shots
+
+        window = _main_window(
+            [os.path.join(DEMO, "项目"), os.path.join(DEMO, "素材")], size=(1000, 680)
+        )
+        help_shots.run(_context(window))
+        print("ok help_shots")
+
+    if "--clean" in sys.argv:
         _cleanup_demo()
+    else:
+        print("演示目录留在：", DEMO, "（加 --clean 可让它跑完自己删）")
     return 0
 
 

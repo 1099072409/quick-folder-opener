@@ -19,6 +19,88 @@ def _plain(html: str) -> str:
     return _TAG.sub(" ", html)
 
 
+
+# 每条说明配哪张图（文件名在 help_images/ 下，由 make_help_images.py 生成）。
+# 放成一张表而不是写进每条 _topic：加图 / 换图只改一行，不用翻 79 条正文。
+IMAGES = {
+    "restore": ("restore.png", "三层机制：自动恢复、★ 常用、场景，按需要选"),
+    "groups": ("groups.png", "两个组各带自己的卡片：点标签切组，卡片各自独立"),
+    "same-twice": ("same-twice.png", "同一个文件夹开两张卡，一张看总览、一张翻进子目录"),
+    "tilemanager": ("tilemanager.png", "卡片批量管理：一次选中多张，锁定 / 关闭 / 加书签"),
+    "linknav": ("linknav.png", "联动导航：一张卡进子目录，别的卡跟着进自己的同名目录"),
+    "bookmark": ("bookmark.png", "书签栏：常去的几个目录钉在最上面，点一下直接开成卡片"),
+    "reopen": ("reopen.png", "Ctrl+Shift+T 按倒序把关掉的组找回来，最多记 10 个"),
+    "detach": ("detach.png", "卡片弹出成独立窗口，可以拖到副屏一直开着"),
+    "dirtree": ("dirtree.png", "地址栏左边的 ▾：从盘符展开的目录树"),
+    "netplace": ("netplace.png", "网络位置 / WSL 发行版，一键挂成卡片"),
+    "livewatch": ("livewatch.png", "外部写入后卡片自己刷新，不用按 F5"),
+    "filter": ("filter.png", "筛选框管名字，快筛条管类型，两层叠加生效"),
+    "search": ("search.png", "搜子目录：范围、条件、结果，结果上能直接右键处理"),
+    "everything": ("everything.png", "全盘搜走 Everything 索引，支持大小 / 日期 / 类型条件"),
+    "smartfolder": ("smartfolder.png", "智能文件夹：把一套搜索条件存成虚拟文件夹"),
+    "palette": ("palette.png", "命令面板 Ctrl+P：搜所有功能，忘了在哪就按它"),
+    "typeahead": ("typeahead.png", "焦点在列表上敲字直接跳，和资源管理器一致"),
+    "alias": ("alias.png", "地址栏敲 dl 回车 = 下载目录，dl/2026 能再往下钻"),
+    "favorite": ("favorite.png", "Ctrl+D 收藏常用目录，地址栏输入时参与补全"),
+    "quickfilter": ("filter.png", "快筛条：全部 / 文件夹 / 文件 / 今天 / 7 天 / >10M"),
+    "preview": ("preview.png", "空格预览：图片、PDF、文本直接在窗口里看一眼"),
+    "info": ("info.png", "信息侧栏：类型 / 大小 / 修改时间 / 尺寸 / SHA256"),
+    "hex": ("hex.png", "十六进制查看：按字节看任意文件，64KB 一页"),
+    "foldersize": ("foldersize.png", "详情视图 + 文件夹大小列，一眼看出哪个目录最占地方"),
+    "ignorerules": ("ignorerules.png", "忽略规则只管统计，文件照常显示"),
+    "snapshot": ("snapshot.png", "目录时间线：什么时候多了什么、少了什么"),
+    "today": ("today.png", "今日变更汇总：今天动过的文件按目录列出来"),
+    "sizetrend": ("sizetrend.png", "目录体积趋势：涨了多少、什么时候涨的"),
+    "exportlist": ("exportlist.png", "导出目录清单：CSV 或 HTML，带汇总"),
+    "checkup": ("checkup.png", "目录体检：超长路径、空目录、非法字符、大小写冲突"),
+    "dirfingerprint": ("dirfingerprint.png", "目录指纹：两边 sha256 一比，秒判一致 / 不同"),
+    "linkdetect": ("linkdetect.png", "链接检测：软链接、快捷方式、断链一次列清"),
+    "sizealert": ("sizealert.png", "大小警戒线：超过阈值就提示，防悄悄变胖"),
+    "copy": ("copy.png", "复制 / 剪切 / 粘贴与资源管理器互通，同名先问一句"),
+    "archive": ("archive.png", "压缩包内浏览：不进解压也能翻里面的文件"),
+    "conflict": ("conflict.png", "同名文件：替换 / 跳过 / 重命名 / 全部照此办理"),
+    "dnd": ("dnd.png", "拖拽：默认复制，Shift 是移动，落在文件夹行上就进那个子目录"),
+    "moveto": ("moveto.png", "复制到 / 移动到：直接指定目标目录，不用先开那张卡"),
+    "shelf": ("shelf.png", "暂存架：从几个目录里各挑几个，最后一起处理"),
+    "crumbdrop": ("crumbdrop.png", "拖到地址栏 = 搬到这张卡片正在看的目录"),
+    "rename": ("rename.png", "批量重命名：模板、序号、查找替换，改完能撤销"),
+    "photorename": ("photorename.png", "按 EXIF 拍摄时间批量改名，同秒自动加后缀"),
+    "undo": ("undo.png", "撤销栈只管文件操作；删除走回收站"),
+    "undohistory": ("undohistory.png", "撤销历史：最近几十步随时跳回"),
+    "delete": ("delete.png", "回收站：浏览、还原、彻底删除"),
+    "dupfolder": ("folderdupes.png", "重复文件夹检测：先粗筛再算指纹，父目录重复就不再报子目录"),
+    "lock": ("lock.png", "只读锁：这张卡片上的改名 / 删除 / 拖动全部先拦一道"),
+    "foldertpl": ("foldertpl.png", "从模板建文件夹结构：一次把整套目录铺好"),
+    "bulkfolder": ("bulkfolder.png", "批量新建文件夹：001…050 这种序列一步到位"),
+    "bigfiles": ("bigfiles.png", "大文件清单：扫完直接定位或删除"),
+    "emptydirs": ("emptydirs.png", "空文件夹清理：扫出来一次清掉"),
+    "similar": ("similar.png", "相似图片：感知哈希找重复照片，阈值可调"),
+    "treemap": ("treemap.png", "磁盘占用图：方块大小 = 占多少地方"),
+    "tags": ("tags.png", "颜色标签、星标、文件夹备注，都显示在卡片上"),
+    "note": ("tags.png", "文件夹备注：写在地址栏下方的琥珀色小条里"),
+    "autotag": ("autotag.png", "自动打标规则：按名字 / 扩展名 / 大小自动挂标签"),
+    "compare": ("compare.png", "目录对比：只列差异，能直接同步过去"),
+    "organize": ("organize.png", "按规则整理：按类型 / 日期分到子目录，先预览再执行"),
+    "schedule": ("schedule.png", "计划同步：写一条 robocopy /MIR 任务，按计划跑"),
+    "backup": ("backup.png", "备份：本地快照 + WebDAV，打包内容可勾选"),
+    "misc": ("meta.png", "时间戳与属性：改时间、加链接、挂载 ISO"),
+    "look": ("look.png", "配色库：换配色、字号和形态，主窗口实时预览"),
+    "keys": ("keys.png", "快捷键设置：能改、能恢复默认、能导出 JSON"),
+    "hotkey": ("hotkey.png", "三种叫出来的方式：全局热键、托盘、开机启动"),
+    "notify": ("notify.png", "长任务的结果走托盘气泡，不用守着"),
+    "single": ("single.png", "单实例：再点一次不会开第二个进程"),
+    "carousel": ("carousel.png", "看板轮播：副屏上按组或按卡片自动翻页"),
+    "layouttpl": ("layouttpl.png", "布局模板：调好的列数和排法存下来，下次一键套用"),
+    "dual": ("dual.png", "双栏模式：F5 复制、F6 移动、Tab 换栏"),
+    "faq-start": ("faq-start.png", "先用起来，再按需要搜功能"),
+    "faq-paste": ("faq-paste.png", "粘贴没反应，按这三步查"),
+    "faq-deleted": ("faq-deleted.png", "Delete 进回收站，Shift+Delete 不进"),
+    "faq-search": ("faq-search.png", "搜不到：先确认范围，再看条件是否互相打架"),
+    "faq-everything": ("faq-everything.png", "缺 es.exe / 没在跑 / 被拦，三种情况分开处理"),
+    "faq-config": ("faq-config.png", "userdata/ 就是全部配置，可搬可删"),
+}
+
+
 def _topic(
     tid: str,
     title: str,
@@ -32,13 +114,14 @@ def _topic(
     `image` 是 `help_images/` 下的文件名，配图由 `make_help_images.py` 从真实界面截出来；
     改完界面重跑一遍脚本就同步，不用手画。
     """
+    table_image, table_caption = IMAGES.get(tid, ("", ""))
     return {
         "id": tid,
         "title": title,
         "keywords": keywords,
         "body": body.strip(),
-        "image": image,
-        "caption": caption,
+        "image": image or table_image,
+        "caption": caption or table_caption,
     }
 
 
