@@ -435,7 +435,7 @@ class MainWindow(QMainWindow):
         import freelayout
 
         self.free_layout = freelayout.FreeLayout(self, self.free_host)
-        self.free_mode = bool(self._state.get("free_layout", False))
+        self.free_mode = bool(self._state.get("free_layout", True))
         self.free_layout.set_enabled(self.free_mode)
         self.canvas_stack.setCurrentIndex(1 if self.free_mode else 0)
 
@@ -2165,6 +2165,10 @@ class MainWindow(QMainWindow):
                 tile.setMaximumSize(16777215, 16777215)
                 tile.show()
         self.free_layout.apply(self.tiles)
+        # 画布模式下「单页」照样只留当前那张
+        if self.mode == "single":
+            for index, tile in enumerate(self.tiles):
+                tile.setVisible(index == self._active)
 
     def set_free_mode(self, enabled: bool) -> None:
         enabled = bool(enabled)
@@ -2322,11 +2326,6 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("传输任务…", self.open_task_panel)
         pause_label = "继续传输队列" if self.transfer_queue.paused else "暂停传输队列"
         tools_menu.addAction(pause_label, self.toggle_transfer_pause)
-        free_action = tools_menu.addAction("自由布局（拖动卡片 / 拖右下角改大小）")
-        free_action.setCheckable(True)
-        free_action.setChecked(bool(self.free_mode))
-        free_action.triggered.connect(self.set_free_mode)
-        tools_menu.addSeparator()
         thumb_menu = tools_menu.addMenu("缩略图大小")
         for size, label in ((80, "小 80px"), (96, "中 96px"), (128, "大 128px")):
             action = thumb_menu.addAction(label)
@@ -2400,7 +2399,13 @@ class MainWindow(QMainWindow):
             action.setChecked(key == current_form)
             action.triggered.connect(lambda _checked=False, k=key: self._set_form(k))
 
-        layout_menu = style_menu.addMenu("布局模板")
+        style_menu.addSeparator()
+        free_action = style_menu.addAction("画布模式（卡片可拖动 / 拖右下角改大小）")
+        free_action.setCheckable(True)
+        free_action.setChecked(bool(self.free_mode))
+        free_action.triggered.connect(self.set_free_mode)
+
+        layout_menu = style_menu.addMenu("自动网格的列数")
         for label, mode in (
             ("自动（按窗口宽度）", "auto"),
             ("2 列", "cols:2"),

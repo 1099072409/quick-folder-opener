@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QFrame, QWidget
 
 SNAP = 12          # 吸附距离（像素）
 MIN_W, MIN_H = 260, 170
+DEFAULT_H = 360    # 新卡片默认高度：比这高就一屏放不下第二张了
 GRIP = 16          # 右下角抓手边长
 
 
@@ -118,7 +119,11 @@ class FreeLayout(QObject):
 
     # ------------------------------------------------------------------ 排布
     def apply(self, tiles: list) -> None:
-        """进入自由布局时摆一遍：有存过的位置就用存的，没有就按网格算个初值。"""
+        """摆一遍：有存过的位置就用存的；没有的按「一行几张、卡片多高」算个初值。
+
+        初值高度用 DEFAULT_H（约 360）而不是按视口高度取比例——
+        卡片比窗口还高的话，一屏只看得见一张，还得滚，很别扭。
+        """
         for stale in [tile for tile in self._tiles if tile not in tiles]:
             self.detach(stale)
         for tile in tiles:
@@ -126,26 +131,43 @@ class FreeLayout(QObject):
         self._tiles = list(tiles)
         self.host.resize(self._canvas_size(tiles))
         area = self.host.size()
-        columns = max(1, area.width() // 520)
-        cell_w = max(MIN_W, area.width() // columns - 12)
+
+        columns = max(1, min(len(tiles), area.width() // (MIN_W + 24)))
+        cell_w = max(MIN_W, (area.width() - 16 - 12 * (columns - 1)) // columns)
+        height = min(DEFAULT_H, max(MIN_H, area.height() - 16))
+
+        saved_map = {id(tile): self._saved_geometry(tile) for tile in tiles}
+        any_saved = any(saved_map.values())
+
+        bottom = 8
+        if any_saved:
+            for tile in tiles:
+                saved = saved_map[id(tile)]
+                if saved:
+                    bottom = max(bottom, saved[1] + saved[3] + 12)
+
         for index, tile in enumerate(tiles):
-            saved = self._saved_geometry(tile)
+            saved = saved_map[id(tile)]
             if saved:
                 x, y, w, h = saved
                 tile.setGeometry(
                     self._clamp(x, 0, max(0, area.width() - MIN_W)),
-                    self._clamp(y, 0, max(0, area.height() - MIN_H)),
+                    max(0, y),
                     max(MIN_W, w),
                     max(MIN_H, h),
                 )
+            elif any_saved:
+                # 中途新加的卡片：放到现有卡片下面，别压在别人身上
+                tile.setGeometry(8, bottom, cell_w, height)
+                bottom += height + 12
             else:
                 column = index % columns
                 row = index // columns
                 tile.setGeometry(
                     8 + column * (cell_w + 12),
-                    8 + row * (int(area.height() * 0.7) + 12),
+                    8 + row * (height + 12),
                     cell_w,
-                    int(area.height() * 0.7),
+                    height,
                 )
             tile.setMinimumSize(MIN_W, MIN_H)
             tile.setMaximumSize(16777215, 16777215)
