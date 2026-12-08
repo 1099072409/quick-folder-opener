@@ -277,6 +277,7 @@ class FolderTile(QFrame):
         # ---------- 头部：导航 + 地址栏 ----------
         header = QWidget(self)
         header.setObjectName("TileHeader")
+        self.header = header  # 自由布局里靠它拖动整张卡片
         head = QHBoxLayout(header)
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(3)

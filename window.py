@@ -423,7 +423,21 @@ class MainWindow(QMainWindow):
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(6, 6, 6, 6)
         self.grid.setSpacing(10)
-        self.scroll.setWidget(self.grid_host)
+
+        # 自由布局用的画布：没有布局，卡片按绝对坐标摆
+        self.free_host = QWidget()
+        self.free_host.setObjectName("FreeHost")
+        self.canvas_stack = QStackedWidget()
+        self.canvas_stack.addWidget(self.grid_host)
+        self.canvas_stack.addWidget(self.free_host)
+        self.scroll.setWidget(self.canvas_stack)
+
+        import freelayout
+
+        self.free_layout = freelayout.FreeLayout(self, self.free_host)
+        self.free_mode = bool(self._state.get("free_layout", False))
+        self.free_layout.set_enabled(self.free_mode)
+        self.canvas_stack.setCurrentIndex(1 if self.free_mode else 0)
 
         self.empty_page = self._build_empty_page()
         self.stack.addWidget(self.scroll)
@@ -2068,6 +2082,9 @@ class MainWindow(QMainWindow):
         if count == 0:
             self._last_layout_key = None
             return
+        if self.free_mode:
+            self._apply_free_layout()
+            return
 
         viewport = self.scroll.viewport().size()
         gap = self.grid.spacing()
@@ -2136,6 +2153,40 @@ class MainWindow(QMainWindow):
 
         total_h = rows * height + gap * (rows - 1)
         self.grid_host.setMinimumHeight(total_h)
+
+    def _apply_free_layout(self) -> None:
+        """自由布局：卡片挪到无布局画布上，按存过的坐标摆。"""
+        self.canvas_stack.setCurrentIndex(1)
+        for tile in self.tiles:
+            if tile.parent() is not self.free_host:
+                self.grid.removeWidget(tile)
+                tile.setParent(self.free_host)
+                tile.setMinimumSize(0, 0)
+                tile.setMaximumSize(16777215, 16777215)
+                tile.show()
+        self.free_layout.apply(self.tiles)
+
+    def set_free_mode(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        self.free_mode = enabled
+        self._state["free_layout"] = enabled
+        self.free_layout.set_enabled(enabled)
+        if not enabled:
+            for tile in self.tiles:
+                self.free_layout.detach(tile)
+                tile.setParent(self.grid_host)
+                tile.setMinimumSize(0, 0)
+                tile.setMaximumSize(16777215, 16777215)
+            self.canvas_stack.setCurrentIndex(0)
+        self._last_layout_key = None
+        self._reflow()
+        self._schedule_save()
+        self.status.showMessage(
+            "自由布局：拖卡片头部摆放，拖右下角改大小，靠近边缘会吸附"
+            if enabled
+            else "已回到自动网格排布",
+            4000,
+        )
 
     def _on_status_message(self, text: str) -> None:
         # 没有提示时把状态栏整条收起，把高度还给内容区
@@ -2271,6 +2322,11 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("传输任务…", self.open_task_panel)
         pause_label = "继续传输队列" if self.transfer_queue.paused else "暂停传输队列"
         tools_menu.addAction(pause_label, self.toggle_transfer_pause)
+        free_action = tools_menu.addAction("自由布局（拖动卡片 / 拖右下角改大小）")
+        free_action.setCheckable(True)
+        free_action.setChecked(bool(self.free_mode))
+        free_action.triggered.connect(self.set_free_mode)
+        tools_menu.addSeparator()
         thumb_menu = tools_menu.addMenu("缩略图大小")
         for size, label in ((80, "小 80px"), (96, "中 96px"), (128, "大 128px")):
             action = thumb_menu.addAction(label)

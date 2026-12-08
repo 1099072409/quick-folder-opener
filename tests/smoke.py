@@ -14,7 +14,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QApplication, QWidget
 
 APP = QApplication.instance() or QApplication([])
 
@@ -29,6 +30,7 @@ import exportlist
 import fileops
 import filetools
 import fingerprint
+import freelayout
 import folderdupes
 import foldersize
 import foldertemplate
@@ -618,6 +620,42 @@ def main() -> int:
         "渲染出 img 标签",
         'src="help_images/' in helptext.render(with_image[0]),
     )
+
+    print("[freelayout]")
+    canvas = QWidget()
+    canvas.resize(1000, 700)
+
+    class _StubWindow(QObject):
+        def __init__(self) -> None:
+            super().__init__()
+            self._state: dict = {}
+
+            class _Scroll:
+                @staticmethod
+                def viewport():
+                    return canvas
+
+            self.scroll = _Scroll()
+
+        def _schedule_save(self) -> None:
+            pass
+
+    free = freelayout.FreeLayout(_StubWindow(), canvas)
+    tile = QWidget(canvas)
+    tile.resize(300, 200)
+    tile.move(40, 30)
+    tile.header = QWidget(tile)
+    tile.current_path = os.path.join(tmp, "free")
+    free.attach(tile)
+    check("挂上后有右下角抓手", getattr(tile, "_grip", None) is not None)
+    x, y, gx, gy = free._snap(tile, 6, 5)
+    check("靠近左上角吸附到 0", (x, y) == (0, 0) and (gx, gy) == (0, 0))
+    x, y, gx, gy = free._snap(tile, 300, 300)
+    check("远离边缘不吸附", (x, y) == (300, 300) and gx is None and gy is None)
+    width, height, gx, gy = free._snap_size(tile, 955, 500)
+    check("拖右下角贴右边吸附", width == 1000 - tile.x() and gx == 1000)
+    free.detach(tile)
+    check("摘掉后不再管它", tile not in free._tiles)
 
     print("[image_viewer]")
     check("认图片扩展名", image_viewer.is_image("a.PNG") and not image_viewer.is_image("a.txt"))
