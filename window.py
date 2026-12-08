@@ -42,6 +42,7 @@ from shortcut_panel import ShortcutPanel
 import hotkey as hotkey_mod
 import shellmenu
 import shellops
+import usage
 from infopanel import InfoPanel
 from transfer_queue import TransferQueue
 import store
@@ -748,6 +749,7 @@ class MainWindow(QMainWindow):
         tile.set_show_folder_size(bool(self._state.get("show_folder_size", True)))
         QTimer.singleShot(700, lambda t=tile: self._restore_scroll(t))
         self._schedule_save()
+        usage.record(norm)   # 记「常打开」，推荐组合要用
         if same_count:
             self.status.showMessage(
                 f"已再次打开（同路径第 {same_count + 1} 张）：{norm}", 3000
@@ -1163,6 +1165,8 @@ class MainWindow(QMainWindow):
 
     def _on_tile_navigated(self, tile, new: str, old: str) -> None:
         """联动导航：一张卡片进了子目录，下一张跟到同名子目录。"""
+        if new and new != old:
+            usage.record(new)
         if not self.link_nav or getattr(self, "_linking", False):
             return
         tiles = list(self.tiles)
@@ -2116,6 +2120,13 @@ class MainWindow(QMainWindow):
         self.counter.setVisible(self.width() >= 880)
 
     # ================================================================== 菜单
+    def open_recommend_dialog(self) -> None:
+        """按使用记录推荐文件夹组合。"""
+        from recommend_dialog import RecommendDialog
+
+        dialog = RecommendDialog(self, [tile.current_path for tile in self.tiles], self)
+        dialog.exec()
+
     def _toggle_image_open(self, checked: bool) -> None:
         """图片双击：内置查看器（能翻页）还是系统默认程序（照片）。
 
@@ -2190,6 +2201,8 @@ class MainWindow(QMainWindow):
 
         # ---------- 工具 ----------
         tools_menu = menu.addMenu("工具")
+        tools_menu.addAction("文件夹组合推荐…", self.open_recommend_dialog)
+        tools_menu.addSeparator()
         tools_menu.addAction("目录对比（当前组前两张卡片）…", self.open_compare_dialog)
         tools_menu.addAction("查找重复文件…", self.open_dupes_dialog)
         tools_menu.addAction("搜索子目录…", lambda: self.open_search_dialog(None))
@@ -3169,6 +3182,11 @@ class MainWindow(QMainWindow):
         )
         act_save = QAction("存为常用组合…", menu)
         act_save.triggered.connect(lambda: self._save_workspace_as_group(index))
+        combo_index = self._find_group(self.workspaces[index].name)
+        act_update = None
+        if combo_index is not None:
+            act_update = QAction(f"用当前文件夹更新「{self.groups[combo_index]['name']}」", menu)
+            act_update.triggered.connect(lambda: self._update_workspace_group(index))
         act_close = QAction("关闭该组", menu)
         act_close.triggered.connect(lambda: self._remove_workspace(index))
         act_others = QAction("关闭其他组", menu)
@@ -3183,6 +3201,8 @@ class MainWindow(QMainWindow):
         menu.addAction(act_add)
         menu.addSeparator()
         menu.addAction(act_save)
+        if act_update is not None:
+            menu.addAction(act_update)
         menu.addSeparator()
         menu.addAction(act_close)
         menu.addAction(act_others)
@@ -3199,6 +3219,55 @@ class MainWindow(QMainWindow):
             if 0 <= index < len(self.tab_strip.items):
                 self.tab_strip.update_title(self.tab_strip.items[index])
             self._schedule_save()
+
+    def _find_group(self, name: str) -> int | None:
+        """按名字找常用组合（组名和组合名对得上，才谈得上「更新」）。"""
+        wanted = (name or "").strip()
+        if not wanted:
+            return None
+        for index, group in enumerate(self.groups):
+            if str(group.get("name", "")).strip() == wanted:
+                return index
+        return None
+
+    def _update_workspace_group(self, index: int) -> None:
+        """把这一组现在开着的文件夹写回同名的常用组合。"""
+        if not (0 <= index < len(self.workspaces)):
+            return
+        workspace = self.workspaces[index]
+        combo_index = self._find_group(workspace.name)
+        if combo_index is None:
+            self.status.showMessage(f"没有名为「{workspace.name}」的常用组合", 3000)
+            return
+
+        paths: list[str] = []
+        for tile in workspace.tiles:
+            path = tile.current_path
+            if path and path not in paths:
+                paths.append(path)
+        if not paths:
+            self.status.showMessage("该组没有文件夹，没法更新", 3000)
+            return
+
+        group = self.groups[combo_index]
+        old = list(group.get("folders") or [])
+        if old == paths:
+            self.status.showMessage(f"「{group['name']}」没有变化", 3000)
+            return
+        group["folders"] = paths
+        self._schedule_save()
+        added = len([p for p in paths if p not in old])
+        removed = len([p for p in old if p not in paths])
+        detail = []
+        if added:
+            detail.append(f"新增 {added}")
+        if removed:
+            detail.append(f"去掉 {removed}")
+        self.status.showMessage(
+            f"已更新「{group['name']}」：{len(paths)} 个文件夹"
+            + (f"（{'，'.join(detail)}）" if detail else ""),
+            4500,
+        )
 
     def _save_workspace_as_group(self, index: int) -> None:
         if not (0 <= index < len(self.workspaces)):
@@ -3506,6 +3575,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
+        usage.record_session([tile.current_path for tile in self.tiles])
         self._persist()
         self._auto_backup()
         app = QApplication.instance()

@@ -44,6 +44,7 @@ import linkscan
 import moveto
 import preview
 import shellops
+import usage
 import organize
 import photo_rename
 import recyclebin
@@ -620,6 +621,34 @@ def main() -> int:
         "渲染出 img 标签",
         'src="help_images/' in helptext.render(with_image[0]),
     )
+
+    print("[usage]")
+    usage.DATA_DIR = Path(tmp) / "usage"
+    usage.USAGE_FILE = usage.DATA_DIR / "usage.json"
+    usage.THROTTLE = 0
+    real_noise = usage._is_noise
+    usage._is_noise = lambda _p: False
+    usage.reset()
+    dirs = [os.path.join(tmp, f"use-{index}") for index in range(3)]
+    for folder in dirs:
+        os.makedirs(folder, exist_ok=True)
+    usage.record(dirs[0])
+    usage.record(dirs[0])
+    usage.record(dirs[1])
+    rows = usage.top(5)
+    check("按次数排序", rows and rows[0]["path"] == dirs[0])
+    check("次数记对了", rows[0]["count"] == 2)
+    usage.record_session([dirs[0], dirs[1]])
+    usage.record_session([dirs[0], dirs[1]])
+    usage.record_session([dirs[0], dirs[2]])
+    guessed = usage.suggest([dirs[0]], limit=3)
+    check("推荐按共现排序", guessed and guessed[0]["path"] == dirs[1])
+    group = usage.auto_group(2)
+    check("自动组合从最常用的开始", group and group[0]["path"] == dirs[0] and len(group) == 2)
+    check("噪音路径不记", real_noise(os.path.join(tmp, "qfo_x")) is True)
+    check("临时目录不记", real_noise(os.path.join(tempfile.gettempdir(), "abc")) is True)
+    usage.record(dirs[2])
+    check("摘要能读", "个文件夹" in usage.summary())
 
     print("[cardlayout]")
     canvas = QWidget()
