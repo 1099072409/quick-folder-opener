@@ -562,6 +562,11 @@ def open_default(path: str, via_explorer: bool | None = None) -> bool:
 
     use_explorer = VIA_EXPLORER if via_explorer is None else bool(via_explorer)
     if use_explorer:
+        # ① 资源管理器右键「打开」那条路：UWP 应用能拿到同目录文件，照片可翻页
+        if open_via_shell_menu(target):
+            _log(f"open_default shellmenu {target}")
+            return True
+        # ② 让 explorer.exe 去开（同为 shell 上下文，退一档）
         try:
             subprocess.Popen(["explorer.exe", target], close_fds=True)
             _log(f"open_default explorer  {target}")
@@ -592,3 +597,167 @@ def open_default(path: str, via_explorer: bool | None = None) -> bool:
     except Exception as exc:  # noqa: BLE001
         _log(f"open_default 全部失败：{exc}")
         return False
+
+
+# --------------------------------------------------- 走 shell 右键菜单的「打开」
+def _com_call(punk, index: int, restype, *argtypes):
+    """按 vtable 下标调 COM 方法（第一个参数自动是 this）。"""
+    import ctypes
+
+    table = ctypes.cast(punk, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    prototype = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+    return prototype(table[index])
+
+
+def _iid(data1: int, data2: int, data3: int, tail: bytes):
+    import ctypes
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    value = GUID()
+    value.Data1 = data1
+    value.Data2 = data2
+    value.Data3 = data3
+    for index, byte in enumerate(tail):
+        value.Data4[index] = byte
+    return value
+
+
+CMIC_MASK_UNICODE = 0x00004000
+
+
+def open_via_shell_menu(path: str, dry_run: bool = False) -> bool:
+    """按资源管理器的做法打开：解析成 shell 项目，调它的「打开」动词。
+
+    ShellExecute / explorer.exe 都只是「拿一个路径去启动程序」；这条走的是
+    资源管理器右键菜单那套 IContextMenu，激活时 shell 才会把**同目录的文件**
+    一起交给目标程序（UWP 的 NeighboringFiles）——「照片」的上一张 / 下一张
+    就靠这个。代价是代码比 ShellExecute 长，所以失败一律退回旧路径。
+    """
+    if not sys.platform.startswith("win"):
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class CMINVOKECOMMANDINFOEX(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", wintypes.DWORD),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", ctypes.c_char_p),
+            ("lpParameters", ctypes.c_char_p),
+            ("lpDirectory", ctypes.c_char_p),
+            ("nShow", ctypes.c_int),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIcon", wintypes.HANDLE),
+            ("lpTitle", ctypes.c_char_p),
+            ("lpVerbW", ctypes.c_wchar_p),
+            ("lpParametersW", ctypes.c_wchar_p),
+            ("lpDirectoryW", ctypes.c_wchar_p),
+            ("lpTitleW", ctypes.c_wchar_p),
+            ("ptInvoke", wintypes.POINT),
+        ]
+
+    shell32 = ctypes.windll.shell32
+    ole32 = ctypes.windll.ole32
+    folder = os.path.dirname(path) or path
+
+    ole32.CoInitialize(None)
+    pidl = ctypes.c_void_p()
+    folder_obj = ctypes.c_void_p()
+    child = ctypes.c_void_p()
+    menu_obj = ctypes.c_void_p()
+    try:
+        if shell32.SHParseDisplayName(ctypes.c_wchar_p(path), None, ctypes.byref(pidl), 0, None):
+            _log("shell_menu SHParseDisplayName 失败")
+            return False
+        iid_folder = _iid(0x000214E6, 0x0000, 0x0000, b"\xc0\x00\x00\x00\x00\x00\x00\x46")
+        hr = shell32.SHBindToParent(
+            pidl, ctypes.byref(iid_folder), ctypes.byref(folder_obj), ctypes.byref(child)
+        )
+        if hr:
+            _log(f"shell_menu SHBindToParent hr={hr}")
+            return False
+        iid_menu = _iid(0x000214E4, 0x0000, 0x0000, b"\xc0\x00\x00\x00\x00\x00\x00\x46")
+        children = (ctypes.c_void_p * 1)(child.value)
+        hr = _com_call(
+            folder_obj,
+            10,  # IShellFolder::GetUIObjectOf
+            ctypes.c_long,
+            wintypes.HWND,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(type(iid_menu)),
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )(
+            folder_obj,
+            None,
+            1,
+            children,
+            ctypes.byref(iid_menu),
+            None,
+            ctypes.byref(menu_obj),
+        )
+        if hr or not menu_obj:
+            _log(f"shell_menu GetUIObjectOf hr={hr}")
+            return False
+
+        # 必须先让处理器把菜单建出来（QueryContextMenu），InvokeCommand 才认；
+        # 少了这一步会一直返回 E_INVALIDARG(0x80070057)。
+        user32 = ctypes.windll.user32
+        hmenu = user32.CreatePopupMenu()
+        try:
+            qhr = _com_call(
+                menu_obj,
+                3,  # IContextMenu::QueryContextMenu
+                ctypes.c_long,
+                wintypes.HMENU,
+                ctypes.c_uint,
+                ctypes.c_uint,
+                ctypes.c_uint,
+                ctypes.c_uint,
+            )(menu_obj, hmenu, 0, 1, 0x7FFF, 0)
+            if dry_run:
+                _log(f"shell_menu dry_run ok qhr={qhr} {path}")
+                return True
+
+            info = CMINVOKECOMMANDINFOEX()
+            info.cbSize = ctypes.sizeof(info)
+            info.fMask = CMIC_MASK_UNICODE
+            info.hwnd = None
+            info.lpVerb = b"open"
+            info.lpVerbW = "open"
+            info.lpDirectory = os.fsencode(folder)
+            info.lpDirectoryW = folder
+            info.nShow = SW_SHOWNORMAL
+            hr = _com_call(
+                menu_obj,
+                4,  # IContextMenu::InvokeCommand
+                ctypes.c_long,
+                ctypes.POINTER(CMINVOKECOMMANDINFOEX),
+            )(menu_obj, ctypes.byref(info))
+            _log(f"shell_menu InvokeCommand hr={hr} {path}")
+            return hr == 0
+        finally:
+            user32.DestroyMenu(hmenu)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"shell_menu 异常：{exc}")
+        return False
+    finally:
+        for pointer in (menu_obj, folder_obj):
+            if pointer:
+                try:
+                    _com_call(pointer, 2, ctypes.c_ulong)(pointer)  # Release
+                except Exception:  # noqa: BLE001
+                    pass
+        if pidl:
+            ole32.CoTaskMemFree(pidl)
+        ole32.CoUninitialize()
