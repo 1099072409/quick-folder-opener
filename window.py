@@ -447,8 +447,11 @@ class MainWindow(QMainWindow):
 
         self.status = self.statusBar()
         self.status.setSizeGripEnabled(False)
+        # 常驻、定高：以前「有提示才显示」，一来一去把内容区高度挤得变来变去，
+        # 卡片跟着重排，最后一行文件就时有时无。
+        self.status.setFixedHeight(24)
         self.status.messageChanged.connect(self._on_status_message)
-        self.status.setVisible(False)
+        self.status.setVisible(True)
         self.status.showMessage("拖入文件夹，或点击 ＋ 添加", 4000)
 
     def _tool_button(self, text: str, tip: str) -> QToolButton:
@@ -2110,8 +2113,9 @@ class MainWindow(QMainWindow):
                 tile.setVisible(index == self._active)
 
     def _on_status_message(self, text: str) -> None:
-        # 没有提示时把状态栏整条收起，把高度还给内容区
-        self.status.setVisible(bool(text))
+        """状态栏常驻，只换文字：高度不变，卡片就不会跟着提示闪烁重排。"""
+        if not text:
+            self.status.showMessage(" ", 0)
 
     def _update_counter(self) -> None:
         total = sum(len(workspace.tiles) for workspace in self.workspaces)
