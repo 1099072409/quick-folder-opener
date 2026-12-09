@@ -248,6 +248,7 @@ class FolderTile(QFrame):
         self._proxy.set_sort(sort_key, sort_desc)
         self._history: list[str] = [self.root_path]
         self._hist_index = 0
+        self._up_child = ""      # 刚「上一级」上来的那个子目录，给「前进」用
         self.view_mode = (
             view_mode if view_mode in ("list", "details", "grid", "group") else "list"
         )
@@ -902,14 +903,26 @@ class FolderTile(QFrame):
             self.set_sort("date", not self.sort_desc if self.sort_key == "date" else True)
 
     # ------------------------------------------------------------------ 导航
-    def navigate(self, path: str, emit: bool = True, record: bool = True) -> None:
+    def navigate(self, path: str, emit: bool = True, record: bool = True) -> bool:
+        """跳到某个目录。返回是否真的跳过去了。
+
+        返回布尔值是为了前进 / 后退：目标索引还没被 QFileSystemModel 加载出来时，
+        以前是**静默 return**，用户看到的就是「按了前进没反应」。
+        """
         target = normalize_dir(path)
         if not os.path.isdir(target):
-            return
+            self.notice.emit(f"目录不在了：{target}")
+            return False
         previous = self.current_path
+        self._up_child = ""      # 任何主动跳转都清掉「上一级」的来路
         index = self._model.index(target)
         if not index.isValid():
-            return
+            # 模型是懒加载的：先让它把这个目录扫出来，再取一次
+            self._model.setRootPath(target)
+            index = self._model.index(target)
+        if not index.isValid():
+            self.notice.emit(f"打不开这个目录：{target}")
+            return False
         self.current_path = target
         if getattr(self, "_watcher", None) is not None:
             self._watcher.watch(target)
@@ -936,16 +949,40 @@ class FolderTile(QFrame):
         self.pathChanged.emit(self)
         if emit:
             self.activated.emit(self)
+        return True
 
     def go_back(self) -> None:
-        if self._hist_index > 0:
+        """回退一步。跳不过去的条目直接从历史里剔掉，别让按钮一直亮着。"""
+        while self._hist_index > 0:
+            target = self._history[self._hist_index - 1]
+            if self.navigate(target, record=False):
+                self._hist_index -= 1
+                self._update_header()   # 索引动了要重刷按钮，否则前进一直是灰的
+                return
+            self._history.pop(self._hist_index - 1)
             self._hist_index -= 1
-            self.navigate(self._history[self._hist_index], record=False)
+        self._update_header()
 
     def go_forward(self) -> None:
-        if self._hist_index < len(self._history) - 1:
-            self._hist_index += 1
-            self.navigate(self._history[self._hist_index], record=False)
+        """前进。历史里没有下一步时，退回「刚上一级上来的那个子目录」。
+
+        用户按「上一级」之后想再按「前进」回到原来的子目录，这在纯历史栈里是没有的
+        （上去本身就是往前走），所以单独记一个来路。
+        """
+        while self._hist_index < len(self._history) - 1:
+            target = self._history[self._hist_index + 1]
+            if self.navigate(target, record=False):
+                self._hist_index += 1
+                self._update_header()
+                return
+            self._history.pop(self._hist_index + 1)
+        child = self._up_child
+        if child:
+            self._up_child = ""
+            if self.navigate(child):
+                self._update_header()
+                return
+        self._update_header()
 
     def jump_sibling(self, step: int) -> None:
         """在同一个父目录的兄弟文件夹之间跳（step=±1）。"""
@@ -973,7 +1010,10 @@ class FolderTile(QFrame):
     def go_up(self) -> None:
         parent = os.path.dirname(self.current_path.rstrip("\\/"))
         if parent and parent != self.current_path:
-            self.navigate(parent)
+            child = self.current_path
+            if self.navigate(parent):
+                self._up_child = child   # 记着从哪上来，按「前进」能回去
+                self._update_header()
 
     def refresh(self) -> None:
         self.schedule_size_scan()
@@ -990,7 +1030,13 @@ class FolderTile(QFrame):
     def _update_header(self) -> None:
         self.path_bar.set_path(self.current_path)
         self.back_btn.setEnabled(self._hist_index > 0)
-        self.fwd_btn.setEnabled(self._hist_index < len(self._history) - 1)
+        self.fwd_btn.setEnabled(
+            self._hist_index < len(self._history) - 1 or bool(self._up_child)
+        )
+        self.fwd_btn.setToolTip(
+            "前进（Alt+→）" if self._hist_index < len(self._history) - 1
+            else ("回到刚才的上一级之前的目录" if self._up_child else "没有可以前进的目录")
+        )
         self.up_btn.setEnabled(bool(os.path.dirname(self.current_path.rstrip("\\/"))))
 
     def focus_address(self) -> None:
