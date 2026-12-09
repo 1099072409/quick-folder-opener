@@ -3326,6 +3326,9 @@ class MainWindow(QMainWindow):
         return os.path.normcase(value) if isinstance(value, str) else ""
 
     def _persist(self) -> None:
+        # 画布模式已经去掉，旧版本留下的键顺手清掉，别让配置文件越积越乱
+        for stale in ("free_layout", "free_geo"):
+            self._state.pop(stale, None)
         geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
         workspaces: list[dict] = []
         all_tabs: list[dict] = []

@@ -682,10 +682,13 @@ def main() -> int:
     check("两列：第三张换行", tiles[2].y() > tiles[0].y())
     width, height = layout.size_of(tiles[0], 400, 420)
     check("没存过就用默认宽高", width == 400 and height == 420)
+    layout.apply(tiles, columns=2, default_height=420)   # 先排一次，好记下「一格」的尺寸
     tiles[0].resize(500, 300)
     layout._save(tiles[0])
-    width, height = layout.size_of(tiles[0], 400, 420)
+    width, height = layout.size_of(tiles[0], layout._defaults[0], layout._defaults[1])
     check("拖过之后记住尺寸", (width, height) == (500, 300))
+    width2, height2 = layout.size_of(tiles[0], layout._defaults[0] * 2, layout._defaults[1])
+    check("窗口变大时按比例跟着变", width2 > width and height2 == height)
     layout.detach(tiles[0])
     check("摘掉后不再管它", tiles[0] not in layout._tiles)
 

@@ -67,6 +67,7 @@ class CardLayout(QObject):
         self.host = host
         self._tiles: list = []
         self._resizing = None      # (tile, 按下点, 原始宽高)
+        self._defaults = (MIN_W, DEFAULT_H)   # 最近一次排布用的「一格」尺寸，存比例要用
 
     # ------------------------------------------------------------------ 挂载
     def attach(self, tile) -> None:
@@ -108,14 +109,17 @@ class CardLayout(QObject):
             self.attach(tile)
         self._tiles = list(tiles)
 
-        area = self.host.size()
+        # 列宽按**视口**算：画布会随卡片变宽而变大，拿画布尺寸当基准会让卡片越排越宽
+        area = self.window.scroll.viewport().size()
         columns = max(1, int(columns or 1))
         full_w = max(MIN_W, area.width() - PAD * 2)
         col_w = max(MIN_W, (area.width() - PAD * 2 - GAP * (columns - 1)) // columns)
 
+        self._defaults = (col_w, max(MIN_H, default_height))
         x, y, row_h = PAD, PAD, 0
         for index, tile in enumerate(tiles):
             width, height = self.size_of(tile, col_w, default_height)
+            width = min(width, max(MIN_W, area.width() - PAD * 2))
             if first_full and index == 0:
                 width = full_w
             if x > PAD and x + width > area.width() - PAD:
@@ -132,13 +136,24 @@ class CardLayout(QObject):
         self._update_host(tiles)
 
     def size_of(self, tile, default_w: int, default_h: int = DEFAULT_H) -> tuple[int, int]:
+        """存的是**比例**（宽 = 一格的几倍、高 = 默认高的几倍），窗口变大变小都跟着走。
+
+        老版本存的是绝对像素（>12 的值），读到就按像素用一次，下次拖动会自动改成比例。
+        """
         store = getattr(self.window, "_state", {}).get("card_size") or {}
         value = store.get(self._key(tile))
         if isinstance(value, (list, tuple)) and len(value) == 2:
             try:
-                return max(MIN_W, int(value[0])), max(MIN_H, int(value[1]))
+                first, second = float(value[0]), float(value[1])
             except (TypeError, ValueError):
-                pass
+                first = second = 0
+            if 0 < first <= 12 and 0 < second <= 12:
+                return (
+                    max(MIN_W, int(round(default_w * first))),
+                    max(MIN_H, int(round(default_h * second))),
+                )
+            if first > 12 and second > 12:
+                return max(MIN_W, int(first)), max(MIN_H, int(second))
         return max(MIN_W, default_w), max(MIN_H, default_h)
 
     def _update_host(self, tiles=None) -> None:
@@ -189,8 +204,12 @@ class CardLayout(QObject):
         state = getattr(self.window, "_state", None)
         if state is None:
             return
+        base_w, base_h = self._defaults
         store = state.setdefault("card_size", {})
-        store[self._key(tile)] = [tile.width(), tile.height()]
+        store[self._key(tile)] = [
+            round(tile.width() / max(1, base_w), 3),
+            round(tile.height() / max(1, base_h), 3),
+        ]
         saver = getattr(self.window, "_schedule_save", None)
         if callable(saver):
             saver()
