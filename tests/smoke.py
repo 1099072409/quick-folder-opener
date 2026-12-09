@@ -42,6 +42,7 @@ import image_viewer
 import ignore
 import linkscan
 import moveto
+import openwith_dialog
 import preview
 import shellops
 import usage
@@ -621,6 +622,17 @@ def main() -> int:
         "渲染出 img 标签",
         'src="help_images/' in helptext.render(with_image[0]),
     )
+
+    print("[openwith]")
+    rows = openwith_dialog.handlers_for(".txt")
+    check("能列出打开 txt 的程序", isinstance(rows, list))
+    check("列出来的都有 exe 路径", all(os.path.isfile(row["exe"]) for row in rows))
+    check("每个都有名字", all(row["name"] for row in rows))
+    check("不存在的扩展名给空列表", openwith_dialog.handlers_for(".zzz-unknown") == [])
+    dialog = openwith_dialog.OpenWithDialog(os.path.join(tmp, "x.txt"))
+    check("对话框能建起来", dialog.list.count() >= 1)
+    check("默认不是走系统选择框", dialog.use_shell is False)
+    dialog.close()
 
     print("[usage]")
     usage.DATA_DIR = Path(tmp) / "usage"

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
+    QDialog,
     QFileSystemModel,
     QFrame,
     QHeaderView,
@@ -1473,6 +1474,23 @@ class FolderTile(QFrame):
             self.notice.emit(f"已重命名 {done} 项")
 
     def _open_with(self, path: str) -> None:
+        """打开方式：先用自带的程序列表（跟着窗口走），需要时再叫系统选择框。"""
+        from openwith_dialog import OpenWithDialog
+
+        dialog = OpenWithDialog(path, self.window())
+        if dialog.exec() != int(QDialog.DialogCode.Accepted):
+            return
+        if dialog.use_shell:
+            self._open_with_shell(path)
+            return
+        if not dialog.chosen:
+            return
+        from openwith_dialog import launch
+
+        if not launch(dialog.chosen, path):
+            self.notice.emit(f"启动失败：{os.path.basename(dialog.chosen)}")
+
+    def _open_with_shell(self, path: str) -> None:
         owner = 0
         try:
             owner = int(self.window().winId())

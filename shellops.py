@@ -137,7 +137,7 @@ OPEN_WITH_CLASSES = ("Open With",)
 OPEN_WITH_EXES = ("openwith.exe",)
 
 
-def _looks_like_open_with(hwnd: int) -> bool:
+def _looks_like_open_with(hwnd: int, self_pid: int = 0) -> bool:
     """只认真正的「打开方式」窗口。
 
     Win10/11 实测：class = "Open With"、标题为空、进程 OpenWith.exe、448x624 左右。
@@ -153,6 +153,14 @@ def _looks_like_open_with(hwnd: int) -> bool:
         return True
     if exe in OPEN_WITH_EXES:
         return True
+    # 兜底走 SHOpenWithDialog 时，对话框是**我们自己进程**里的窗口（python.exe），
+    # 按 exe 白名单永远匹配不上——所以本进程的对话框窗口也算。
+    if self_pid and _window_pid(hwnd) == self_pid:
+        if class_name == "#32770":
+            return True
+        title = _window_title(hwnd).lower()
+        if "打开方式" in title or "open with" in title:
+            return True
     if class_name == "#32770" and exe in ("rundll32.exe", "dllhost.exe"):
         return True
     return False
@@ -236,9 +244,11 @@ class _DialogMover(QObject):
         anchor_px: tuple[int, int],
         pid: int = 0,
         fallback=None,
+        self_pid: int = 0,
     ) -> None:
         super().__init__()
         self.known = known
+        self.self_pid = self_pid or os.getpid()
         self.anchor_px = anchor_px
         self.pid = pid
         self.fallback = fallback
@@ -257,6 +267,34 @@ class _DialogMover(QObject):
             % (BUILD, self.anchor_px, _work_area(self.anchor_px), self.pid)
         )
         self.timer.start()
+
+    def _move_if_needed(self, hwnd: int) -> None:
+        if not _looks_like_open_with(hwnd, self.self_pid):
+            return
+        target = _target_pos(hwnd, self.anchor_px)
+        if target is None:
+            return
+        current = _window_pos(hwnd)
+        if abs(current[0] - target[0]) <= 4 and abs(current[1] - target[1]) <= 4:
+            return
+        self.found += 1
+        _user32().SetWindowPos(
+            hwnd, None, target[0], target[1], 0, 0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        self.moves += 1
+        if self.moves <= 6:
+            _log(
+                "[move] hwnd=%s pid=%s from=%s to=%s class=%s title=%r"
+                % (
+                    hwnd,
+                    _window_pid(hwnd),
+                    current,
+                    target,
+                    _class_name(hwnd),
+                    _window_title(hwnd),
+                )
+            )
 
     def _tick(self) -> None:
         self.tries += 1
@@ -289,41 +327,22 @@ class _DialogMover(QObject):
                 )
 
         for hwnd in new_windows:
-            if not _looks_like_open_with(hwnd):
-                continue
-            self.found += 1
-            target = _target_pos(hwnd, self.anchor_px)
-            if target is None:
-                continue
-            current = _window_pos(hwnd)
-            if abs(current[0] - target[0]) > 4 or abs(current[1] - target[1]) > 4:
-                _user32().SetWindowPos(
-                    hwnd, None, target[0], target[1], 0, 0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-                self.moves += 1
-                if self.moves <= 6:
-                    _log(
-                        "[move] hwnd=%s pid=%s from=%s to=%s class=%s title=%r"
-                        % (
-                            hwnd,
-                            _window_pid(hwnd),
-                            current,
-                            target,
-                            _class_name(hwnd),
-                            _window_title(hwnd),
-                        )
-                    )
+            self._move_if_needed(hwnd)
 
-        # rundll32 偶尔不弹窗：2.4 秒还没见到对话框就换官方 API 再试一次
+        # 对话框可能是复用旧窗口（不是「新」窗口），兜底之后再全量扫一遍
+        if self.fallback_done and self.tries % 4 == 0:
+            for hwnd in _top_windows():
+                self._move_if_needed(hwnd)
+
+        # 旧路子偶尔不弹窗：1.2 秒还没见到对话框就换官方 API 再试一次
         if (
             self.found == 0
             and not self.fallback_done
-            and self.tries >= 20
+            and self.tries >= 10
             and self.fallback is not None
         ):
             self.fallback_done = True
-            _log("[fallback] 2.4s 没有对话框，改用 SHOpenWithDialog")
+            _log("[fallback] 1.2s 没有对话框，改用 SHOpenWithDialog")
             try:
                 self.fallback()
             except Exception:  # noqa: BLE001
