@@ -249,14 +249,27 @@ class TabStrip(QWidget):
 
     # ------------------------------------------------------------------ 内部
     def _update_min_width(self) -> None:
-        """标签宽度自适应：挤的时候收缩到 96px，宽裕时最多 174px。"""
+        """标签宽度自适应：够宽就按内容给，挤不下才收缩，最窄 96px。
+
+        以前只在增删标签时算一次，窗口变大也不会变宽，六个组就挤成「单…营…网…」。
+        现在窗口尺寸一变就重算。
+        """
         count = len(self.items)
         if not count:
             self.container.setMinimumWidth(self.add_btn.width() + 8)
             return
         spacing = self.row.spacing()
         available = self.scroll.viewport().width() - self.add_btn.width() - 8 - spacing * count
-        per = max(TAB_MIN_WIDTH, min(TAB_WIDTH, available // count)) if available > 0 else TAB_WIDTH
+        if available <= 0:
+            per = TAB_WIDTH
+        else:
+            # 内容需要多宽：图标 + 组名 + 关闭按钮 + 内边距
+            wanted = 0
+            for item in self.items:
+                width = item.title.fontMetrics().horizontalAdvance(item.title.toolTip()) + 58
+                wanted = max(wanted, width)
+            per = min(TAB_WIDTH, max(TAB_MIN_WIDTH, wanted))
+            per = min(per, max(TAB_MIN_WIDTH, available // count))
         for item in self.items:
             item.setFixedWidth(int(per))
         total = count * per + spacing * count + self.add_btn.width() + 8
@@ -305,4 +318,20 @@ class TabStrip(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._update_min_width()
+        self._schedule_width_update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._schedule_width_update()
+
+    def _schedule_width_update(self) -> None:
+        """延到下一轮事件循环再算：resizeEvent 里 viewport 还是旧宽度，
+        当场算出来的 per 会一直偏小（六个组挤成「单…营…」就是这么来的）。"""
+        timer = getattr(self, "_width_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(0)
+            timer.timeout.connect(self._update_min_width)
+            self._width_timer = timer
+        timer.start()
