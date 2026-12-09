@@ -64,10 +64,11 @@ class _TransferWorker(QThread):
 
 
 class PaneDropFilter(QObject):
-    def __init__(self, window, tile) -> None:
+    def __init__(self, window, tile, view=None) -> None:
         super().__init__(tile)
         self.window = window
         self.tile = tile
+        self.view = view or tile.view
         self._worker: _TransferWorker | None = None
         self._progress: QProgressDialog | None = None
 
@@ -85,7 +86,7 @@ class PaneDropFilter(QObject):
         return Qt.DropAction.CopyAction
 
     def _target_dir(self, pos) -> str:
-        view = self.tile.view
+        view = self.view
         index = view.indexAt(pos)
         if index.isValid():
             source = self.tile._proxy.mapToSource(index)
@@ -400,22 +401,37 @@ class _CloseGuard(QObject):
 
 
 def install_pane_dnd(window, tile) -> None:
-    """让某个卡片支持拖入/拖出 + 左键框选。"""
-    view = tile.view
-    # 关掉 Qt 内置拖拽：否则拖文件行就变成"拖文件"，无法在条目上框选。
-    # 拖出由 SelectDragFilter 在指针离开视图时自己发起 QDrag。
-    view.setDragEnabled(False)
-    view.setAcceptDrops(True)
-    view.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
-    view.setDefaultDropAction(Qt.DropAction.CopyAction)
-    view.setDropIndicatorShown(True)
-    drop_filter = PaneDropFilter(window, tile)
-    view.viewport().installEventFilter(drop_filter)
-    tile._dnd_filter = drop_filter  # 防止被 Python 回收
+    """让某个卡片支持拖入/拖出 + 左键框选。
 
-    select_filter = SelectDragFilter(tile)
-    view.viewport().installEventFilter(select_filter)
-    tile._select_drag = select_filter
+    列表视图和缩略图视图各装一份：只装列表的话，切到缩略图就拖不动了。
+    """
+    views = [tile.view]
+    grid_view = getattr(tile, "grid_view", None)
+    if grid_view is not None:
+        views.append(grid_view)
+
+    drop_filters = []
+    select_filters = []
+    for view in views:
+        # 关掉 Qt 内置拖拽：否则拖文件行就变成"拖文件"，无法在条目上框选。
+        # 拖出由 SelectDragFilter 在指针离开视图时自己发起 QDrag。
+        view.setDragEnabled(False)
+        view.setAcceptDrops(True)
+        view.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        view.setDefaultDropAction(Qt.DropAction.CopyAction)
+        view.setDropIndicatorShown(True)
+        drop_filter = PaneDropFilter(window, tile, view)
+        view.viewport().installEventFilter(drop_filter)
+        drop_filters.append(drop_filter)
+
+        select_filter = SelectDragFilter(tile, view)
+        view.viewport().installEventFilter(select_filter)
+        select_filters.append(select_filter)
+
+    tile._dnd_filter = drop_filters[0]   # 兼容旧代码：取主视图那份
+    tile._dnd_filters = drop_filters
+    tile._select_drag = select_filters[0]
+    tile._select_drags = select_filters
 
 
 def install_all(window) -> None:

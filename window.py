@@ -776,11 +776,18 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _tile_busy(tile: FolderTile) -> bool:
-        drop_filter = getattr(tile, "_dnd_filter", None)
-        try:
-            return bool(drop_filter is not None and drop_filter._busy())
-        except RuntimeError:
-            return False
+        # 列表视图和缩略图视图各有一个拖放过滤器，哪个在传都算忙
+        filters = getattr(tile, "_dnd_filters", None) or []
+        single = getattr(tile, "_dnd_filter", None)
+        if single is not None and single not in filters:
+            filters = list(filters) + [single]
+        for drop_filter in filters:
+            try:
+                if drop_filter is not None and drop_filter._busy():
+                    return True
+            except RuntimeError:
+                continue
+        return False
 
     def remove_tile(self, tile: FolderTile) -> None:
         workspace = self.current_workspace

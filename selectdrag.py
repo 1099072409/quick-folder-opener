@@ -12,23 +12,32 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QMimeData, QObject, Qt, QUrl
+from PySide6.QtCore import QEvent, QItemSelectionModel, QMimeData, QObject, QTimer, Qt, QUrl
 from PySide6.QtGui import QDrag
 from PySide6.QtWidgets import QApplication
 
 OUTSIDE_MARGIN = 18  # 指针离开视图边缘多少像素才算"拖出去"
+LONG_PRESS_MS = 1000  # 按住多久进入拖动模式（选中文件后按住不放）
+HOLD_SLOP = 6         # 长按期间允许的手抖，超过就算在框选
 
 
 class SelectDragFilter(QObject):
-    def __init__(self, tile) -> None:
+    def __init__(self, tile, view=None) -> None:
         super().__init__(tile)
         self.tile = tile
+        self.view = view or tile.view   # 列表视图和缩略图视图各装一份
         self._press = None
         self._press_index = None
         self._dragging = False
         self._on_selected = False  # 按下的那一行本来就在选区里
         self._swallow_release = False
         self._after_drag = False  # 拖完到松开之间，屏蔽一切鼠标移动
+        # 长按 1 秒进入拖动：按下不动，到点直接开始拖（不用先拖出卡片）
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.setInterval(LONG_PRESS_MS)
+        self._hold_timer.timeout.connect(self._on_hold)
+        self._held = False
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         etype = event.type()
@@ -36,14 +45,20 @@ class SelectDragFilter(QObject):
         if etype == QEvent.Type.MouseButtonPress:
             if event.button() == Qt.MouseButton.LeftButton:
                 self._press = event.position().toPoint()
-                self._press_index = self.tile.view.indexAt(self._press)
+                self._press_index = self.view.indexAt(self._press)
                 self._dragging = False
                 self._on_selected = self._pressed_selected()
+                self._held = True
+                if self._press_index is not None and self._press_index.isValid():
+                    self._hold_timer.start()   # 按住不放 1 秒 → 拖动
             return False
 
         if etype == QEvent.Type.MouseMove:
             if self._after_drag:
                 return True  # 拖拽结束后到松手前，别让 Qt 再动选区
+            if self._press is not None and self._hold_timer.isActive():
+                if (event.position().toPoint() - self._press).manhattanLength() > HOLD_SLOP:
+                    self._hold_timer.stop()  # 动了就是在框选，不算长按
             if self._press is None or self._dragging:
                 return False
             if not (event.buttons() & Qt.MouseButton.LeftButton):
@@ -70,6 +85,8 @@ class SelectDragFilter(QObject):
             return True
 
         if etype == QEvent.Type.MouseButtonRelease:
+            self._held = False
+            self._hold_timer.stop()
             if self._swallow_release:
                 # 拖完之后的这次释放不能再交给 Qt，否则它会把选区塌成按下的那一行
                 self._swallow_release = False
@@ -77,6 +94,23 @@ class SelectDragFilter(QObject):
                 return True
             self._reset()
         return False
+
+    def _on_hold(self) -> None:
+        """按住 1 秒：把按下的那行纳入选区，然后直接进拖动模式。"""
+        if self._press is None or self._dragging:
+            return
+        if self._press_index is None or not self._press_index.isValid():
+            return
+        if not self._held:
+            return
+        if not self._on_selected:
+            view = self.view
+            view.selectionModel().select(
+                self._press_index,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        self._start_drag()
 
     def _pressed_selected(self) -> bool:
         """按下的那一行是否已经在选区里。"""
@@ -97,7 +131,7 @@ class SelectDragFilter(QObject):
             return
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
-        drag = QDrag(self.tile.view)
+        drag = QDrag(self.view)
         drag.setMimeData(mime)
         try:
             drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
@@ -110,7 +144,7 @@ class SelectDragFilter(QObject):
         """拖完把选区恢复回去（Qt 的按下-释放逻辑会把它压成一行）。"""
         try:
             wanted = {os.path.normcase(path) for path in paths}
-            view = self.tile.view
+            view = self.view
             model = self.tile._proxy
             selection = view.selectionModel()
             root = view.rootIndex()
