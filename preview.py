@@ -33,12 +33,15 @@ MAX_TEXT_BYTES = 300_000
 MAX_LINES = 300
 # 预览框最大显示区域（逻辑像素）；滚轮缩放以此为 100%
 FIT_WIDTH, FIT_HEIGHT = 760, 520
+DEFAULT_SCALE = 1.5   # 默认放大到 1.5 倍，设置里可调
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.2, 8.0, 1.15
 
 
 class PreviewPopup(QWidget):
-    def __init__(self) -> None:
+    def __init__(self, scale: float = DEFAULT_SCALE) -> None:
         super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self._scale = max(0.6, min(3.0, float(scale or DEFAULT_SCALE)))
+        self._last: tuple[str, QPoint] | None = None
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
@@ -78,7 +81,7 @@ class PreviewPopup(QWidget):
         self.text = QPlainTextEdit(self.panel)
         self.text.setReadOnly(True)
         self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.text.setMinimumSize(560, 360)
+        self.text.setMinimumSize(int(560 * self._scale), int(360 * self._scale))
 
         inner.addWidget(self.title)
         inner.addWidget(self.meta)
@@ -108,6 +111,7 @@ class PreviewPopup(QWidget):
 
     # ------------------------------------------------------------------ 内容
     def show_path(self, path: str, anchor: QPoint) -> None:
+        self._last = (path, anchor)
         name = os.path.basename(path)
         self.title.setText(name)
         ext = os.path.splitext(path)[1].lower()
@@ -173,6 +177,29 @@ class PreviewPopup(QWidget):
         self.raise_()
 
     # ------------------------------------------------------------------ 缩放
+    def fit_box(self) -> tuple[int, int]:
+        """100% 时的显示区域，随设置里的倍率变；同时不超过当前屏幕。"""
+        width, height = int(FIT_WIDTH * self._scale), int(FIT_HEIGHT * self._scale)
+        screen = None
+        if self._last is not None:
+            screen = QGuiApplication.screenAt(self._last[1])
+        screen = screen or QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            width = min(width, int(area.width() * 0.92))
+            height = min(height, int(area.height() * 0.85))
+        return max(320, width), max(220, height)
+
+    def set_scale(self, scale: float) -> None:
+        """改倍率：当前正开着的话，按新尺寸重画一遍。"""
+        value = max(0.6, min(3.0, float(scale or DEFAULT_SCALE)))
+        if abs(value - self._scale) < 1e-3:
+            return
+        self._scale = value
+        self.text.setMinimumSize(int(560 * value), int(360 * value))
+        if self._last is not None and self.isVisible():
+            self.show_path(*self._last)
+
     def _set_meta(self, text: str) -> None:
         self._meta_text = text
         self.meta.setText(text)
@@ -182,17 +209,19 @@ class PreviewPopup(QWidget):
         self._zoomable = zoomable
         self._zoom = 1.0
         self._source = pixmap
-        if pixmap.width() > FIT_WIDTH or pixmap.height() > FIT_HEIGHT:
+        box_w, box_h = self.fit_box()
+        if pixmap.width() > box_w or pixmap.height() > box_h:
             self._base = pixmap.scaled(
-                FIT_WIDTH,
-                FIT_HEIGHT,
+                box_w,
+                box_h,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
         else:
             self._base = pixmap
         self.image_scroll.setFixedSize(
-            max(320, self._base.width()), max(220, self._base.height())
+            max(int(320 * self._scale), self._base.width()),
+            max(int(220 * self._scale), self._base.height()),
         )
         self.image_scroll.show()
         self._apply_zoom()
@@ -249,7 +278,8 @@ class PreviewPopup(QWidget):
         reader = QImageReader(path)
         reader.setAutoTransform(True)
         size = reader.size()
-        limit_w, limit_h = 2000, 1600
+        box_w, box_h = self.fit_box()
+        limit_w, limit_h = max(2000, box_w * 2), max(1600, box_h * 2)
         if size.isValid() and (size.width() > limit_w or size.height() > limit_h):
             reader.setScaledSize(size.scaled(limit_w, limit_h, Qt.AspectRatioMode.KeepAspectRatio))
         image = reader.read()
@@ -332,10 +362,11 @@ def _human(size: int) -> str:
 class PreviewController(QObject):
     """给某张卡片的文件列表装上「空格预览」。"""
 
-    def __init__(self, tile, view=None) -> None:
+    def __init__(self, tile, view=None, scale: float = DEFAULT_SCALE) -> None:
         super().__init__(tile)
         self.tile = tile
         self.view = view or tile.view
+        self.scale = scale
         self.popup: PreviewPopup | None = None
         self._anchor = None
         self.view.installEventFilter(self)
@@ -369,7 +400,9 @@ class PreviewController(QObject):
         if not paths:
             return
         if self.popup is None:
-            self.popup = PreviewPopup()
+            self.popup = PreviewPopup(self.scale)
+        else:
+            self.popup.set_scale(self.scale)
         self._anchor = self.tile.mapToGlobal(self.tile.rect().center())
         self.popup.show_path(paths[0], self._anchor)
 
@@ -380,6 +413,11 @@ class PreviewController(QObject):
         paths = self.tile.selected_paths()
         if paths and self._anchor is not None:
             self.popup.show_path(paths[0], self._anchor)
+
+    def set_scale(self, scale: float) -> None:
+        self.scale = scale
+        if self.popup is not None:
+            self.popup.set_scale(scale)
 
     def hide(self) -> None:
         if self.popup is not None:

@@ -742,7 +742,8 @@ def main() -> int:
     popup = preview.PreviewPopup()
     popup.show_path(demo_image, __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(10, 10))
     base = popup.image.pixmap().width()
-    check("图片按框缩到 760", base == 760)
+    box_w, _box_h = popup.fit_box()
+    check("图片按框缩放", base == box_w)
     popup.set_zoom(2.0)
     check("放大后像素变大", popup.image.pixmap().width() > base)
     check("信息行标出百分比", "200%" in popup.meta.text())
@@ -750,6 +751,8 @@ def main() -> int:
     check("缩放下限被夹住", popup._zoom >= preview.ZOOM_MIN)
     popup.set_zoom(1.0)
     check("回到 100% 不留百分比", "%" not in popup.meta.text())
+    popup.set_scale(2.0)
+    check("倍率能改", abs(popup._scale - 2.0) < 1e-6)
     text_file = os.path.join(tmp, "readme.txt")
     with open(text_file, "w", encoding="utf-8") as handle:
         handle.write("hello\n" * 3)

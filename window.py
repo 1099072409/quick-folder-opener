@@ -746,6 +746,7 @@ class MainWindow(QMainWindow):
         self._last_layout_key = None
         self._schedule_reflow()
         self._apply_tile_skin(tile)  # 新卡片也要吃到形态描边/行高
+        self._apply_preview_scale(tile)
         self._apply_notes(tile)
         tile.set_visible_columns(self.columns)
         tile.set_thumb_size(self.thumb_size)
@@ -2263,6 +2264,19 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("传输任务…", self.open_task_panel)
         pause_label = "继续传输队列" if self.transfer_queue.paused else "暂停传输队列"
         tools_menu.addAction(pause_label, self.toggle_transfer_pause)
+        preview_menu = tools_menu.addMenu("空格预览大小")
+        current_scale = self._preview_scale()
+        for label, value in (
+            ("1 倍（原始）", 1.0),
+            ("1.25 倍", 1.25),
+            ("1.5 倍（默认）", 1.5),
+            ("2 倍", 2.0),
+        ):
+            action = preview_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(abs(current_scale - value) < 0.01)
+            action.triggered.connect(lambda _c=False, v=value: self.set_preview_scale(v))
+        tools_menu.addSeparator()
         thumb_menu = tools_menu.addMenu("缩略图大小")
         for size, label in ((80, "小 80px"), (96, "中 96px"), (128, "大 128px")):
             action = thumb_menu.addAction(label)
@@ -3433,12 +3447,37 @@ class MainWindow(QMainWindow):
         )
         self._connect_tile(tile)
         workspace.tiles.append(tile)
+        self._apply_preview_scale(tile)
         tile.set_show_folder_size(bool(self._state.get("show_folder_size", True)))
         view_mode = entry.get("view_mode")
         if view_mode in ("list", "details"):
             tile.set_view_mode(view_mode)
         self.model.setRootPath(norm)
         return tile
+
+    def _preview_scale(self) -> float:
+        try:
+            return float(self._state.get("preview_scale", 1.5) or 1.5)
+        except (TypeError, ValueError):
+            return 1.5
+
+    def _apply_preview_scale(self, tile) -> None:
+        """空格预览的显示倍率：默认 1.5，设置里可调。"""
+        scale = self._preview_scale()
+        for name in ("_preview", "_preview_grid"):
+            controller = getattr(tile, name, None)
+            if controller is not None:
+                try:
+                    controller.set_scale(scale)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def set_preview_scale(self, scale: float) -> None:
+        self._state["preview_scale"] = float(scale)
+        for tile in self.tiles:
+            self._apply_preview_scale(tile)
+        self._schedule_save()
+        self.status.showMessage(f"空格预览大小：{scale:g} 倍", 3000)
 
     def _apply_open_mode(self) -> None:
         shellops.set_via_explorer(bool(self._state.get("open_via_explorer", True)))
