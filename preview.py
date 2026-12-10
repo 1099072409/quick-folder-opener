@@ -225,6 +225,7 @@ class PreviewPopup(QWidget):
 
         self.image_scroll.hide()
         self.text.hide()
+        self.text.setMinimumSize(0, 0)   # 文本区隐藏时不要撑大布局
         self.image.clear()
         self._source = None
         self._base = None
@@ -276,9 +277,12 @@ class PreviewPopup(QWidget):
             self._set_meta(f"{ext or '文件'} · {_human(size)} · {mtime}")
             self._show_pixmap(self._file_pixmap(name), zoomable=False)
 
+        # 先把布局激活，否则 adjustSize() 拿到的是上一个文件的 sizeHint，
+        # 窗口就停在旧尺寸上（内容被裁、旁边留黑边、靠边时还会跨屏）
+        self.layout().activate()
         self.adjustSize()
         self._place(anchor)
-        _log_show(self, path, anchor)
+        QTimer.singleShot(0, lambda: _log_show(self, path, anchor))
         self.show()
         self.raise_()
 
@@ -687,7 +691,7 @@ def _log_show(popup, path: str, anchor: QPoint) -> None:
             f"dpr={screen.devicePixelRatio() if screen else 0} "
             f"geom={popup.x()},{popup.y()},{popup.width()}x{popup.height()} "
             f"scroll={popup.image_scroll.width()}x{popup.image_scroll.height()} "
-            f"text={popup.text.width()}x{popup.text.height()}"
+            f"text_min={popup.text.minimumWidth()}x{popup.text.minimumHeight()}"
         )
         data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "userdata")
         os.makedirs(data_dir, exist_ok=True)
