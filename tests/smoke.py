@@ -742,7 +742,7 @@ def main() -> int:
     popup = preview.PreviewPopup()
     popup.show_path(demo_image, __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(10, 10))
     base = popup._logical_width(popup.image.pixmap())
-    box_w, _box_h = popup.fit_box()
+    box_w, _box_h = popup._clamp_box(*popup.fit_box())   # 实际用的框还要受屏幕限制
     check("图片按框缩放", base == box_w)
     check("按物理像素渲染（高 DPI 不糊）",
           popup.image.pixmap().width() >= int(box_w * popup.devicePixelRatioF() - 2))

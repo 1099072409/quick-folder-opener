@@ -530,11 +530,10 @@ class PreviewPopup(QWidget):
         if screen is None:
             return width, height
         area = screen.availableGeometry()
-        chrome_w = max(self._chrome_w(), 28)
-        chrome_h = max(self._chrome_h(), 76)
+        # 边框宽度按常数算：布局还没跑时 _chrome_w() 会算出离谱的值（比如 320）
         return (
-            max(200, min(width, area.width() - chrome_w - 16)),
-            max(150, min(height, area.height() - chrome_h - 16)),
+            max(200, min(width, area.width() - 48)),
+            max(150, min(height, area.height() - 110)),
         )
 
     def _chrome_w(self) -> int:
