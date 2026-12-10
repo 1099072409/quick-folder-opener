@@ -277,12 +277,10 @@ class PreviewPopup(QWidget):
             self._set_meta(f"{ext or '文件'} · {_human(size)} · {mtime}")
             self._show_pixmap(self._file_pixmap(name), zoomable=False)
 
-        # 先把布局激活，否则 adjustSize() 拿到的是上一个文件的 sizeHint，
-        # 窗口就停在旧尺寸上（内容被裁、旁边留黑边、靠边时还会跨屏）
-        self.layout().activate()
-        self.adjustSize()
-        self._place(anchor)
-        QTimer.singleShot(0, lambda: _log_show(self, path, anchor))
+        self._settle(anchor)
+        # 布局有两层（外层 + panel 内层），一次 activate 常常还不够：
+        # 下一轮事件循环再收一次，确保窗口尺寸等于内容尺寸
+        QTimer.singleShot(0, lambda: self._settle(anchor, log=(path, anchor)))
         self.show()
         self.raise_()
 
@@ -320,6 +318,18 @@ class PreviewPopup(QWidget):
         self.text.setMinimumSize(int(560 * value), int(360 * value))
         if self._last is not None and self.isVisible():
             self.show_path(*self._last)
+
+    def _settle(self, anchor: QPoint, log: tuple | None = None) -> None:
+        """按内容定窗口尺寸：两层布局都激活再 adjustSize，最后重新摆位置。"""
+        try:
+            self.panel.layout().activate()
+        except Exception:  # noqa: BLE001
+            pass
+        self.layout().activate()
+        self.adjustSize()
+        self._place(anchor)
+        if log is not None:
+            _log_show(self, log[0], log[1])
 
     def _size_text_box(self, body: str) -> None:
         """文本也按内容给尺寸：长行宽的给宽，短行的别撑成一片黑。"""
