@@ -705,7 +705,17 @@ def _log_show(popup, path: str, anchor: QPoint) -> None:
         )
         data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "userdata")
         os.makedirs(data_dir, exist_ok=True)
-        with open(os.path.join(data_dir, "preview.log"), "a", encoding="utf-8") as handle:
+        log_path = os.path.join(data_dir, "preview.log")
+        # 只留最近 300 行，别让它无限长
+        try:
+            if os.path.getsize(log_path) > 200_000:
+                with open(log_path, encoding="utf-8") as handle:
+                    tail = handle.readlines()[-300:]
+                with open(log_path, "w", encoding="utf-8") as handle:
+                    handle.writelines(tail)
+        except OSError:
+            pass
+        with open(log_path, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
     except Exception:  # noqa: BLE001
         pass
