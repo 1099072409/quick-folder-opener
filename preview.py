@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, QTimer, Qt
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -192,6 +192,9 @@ class PreviewPopup(QWidget):
 
     # ------------------------------------------------------------------ 内容
     def show_path(self, path: str, anchor: QPoint) -> None:
+        if self._last is not None and self._last[0] != path:
+            self._user_size = None   # 手动尺寸只对当时那个文件有效
+            self._manual = False
         self._last = (path, anchor)
         # 渲染发生在 show() 之前，那时控件的 devicePixelRatioF() 还是 1，
         # 所以要提前从目标屏幕取，否则高 DPI 屏上会糊
@@ -588,11 +591,8 @@ class PreviewPopup(QWidget):
         if area is not None:
             x = min(x, area.right() - width - 8)
             y = max(area.top() + 8, min(y, area.bottom() - height - 8))
-        parent = self.parentWidget()
-        if parent is not None:
-            # 有父窗口时 setGeometry 用的是父坐标，先把全局坐标换算过去
-            local = parent.mapFromGlobal(QPoint(int(x), int(y)))
-            x, y = local.x(), local.y()
+        # 注意：窗口（含 Tool 子窗口）的 setGeometry 用的是**屏幕坐标**，
+        # 不能按父窗口坐标换算，否则主窗口在副屏（负坐标）时浮层会被推到主屏
         self.setGeometry(int(x), int(y), int(width), int(height))
 
     def global_rect(self) -> QRect:
@@ -678,7 +678,23 @@ class PreviewController(QObject):
         self.popup.show_path(paths[0], self._anchor)
 
     def _on_selection_changed(self, *_args) -> None:
-        """预览开着时，方向键换选中项，内容跟着换。"""
+        """预览开着时，方向键换选中项，内容跟着换。
+
+        一次换选会连发好几条 selectionChanged，直接重画会反复渲染同一个文件
+        （看起来像「把文件全量过了一遍」），所以攒 60ms 只画最后一次。
+        """
+        if self.popup is None or not self.popup.isVisible():
+            return
+        timer = getattr(self, "_sel_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(60)
+            timer.timeout.connect(self._apply_selection)
+            self._sel_timer = timer
+        timer.start()
+
+    def _apply_selection(self) -> None:
         if self.popup is None or not self.popup.isVisible():
             return
         paths = self.tile.selected_paths()
