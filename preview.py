@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -148,6 +149,13 @@ class PreviewPopup(QWidget):
         self.image_scroll.setFixedSize(320, 220)
         self.image_scroll.viewport().installEventFilter(self)
         self.image_scroll.installEventFilter(self)
+        self.close_btn = QToolButton(self.panel)
+        self.close_btn.setObjectName("PreviewClose")
+        self.close_btn.setText("×")
+        self.close_btn.setToolTip("关闭预览（Esc）")
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setFixedSize(22, 22)
+        self.close_btn.clicked.connect(self.hide)
         self.grip = _SizeGrip(self.panel)
         self.grip.setToolTip("拖这里改预览框大小")
         self._manual = False
@@ -178,6 +186,11 @@ class PreviewPopup(QWidget):
             }
             QLabel#PreviewTitle { color: #f2e9d8; font-weight: 600; }
             QLabel#PreviewMeta { color: #a99c86; }
+            QToolButton#PreviewClose {
+                color: #d8cdb8; border: none; border-radius: 11px;
+                font-size: 16px; background: rgba(255, 255, 255, 0.08);
+            }
+            QToolButton#PreviewClose:hover { background: rgba(255, 255, 255, 0.22); }
             QScrollArea#PreviewScroll, QScrollArea#PreviewScroll > QWidget > QWidget {
                 background: transparent; border: none;
             }
@@ -414,13 +427,26 @@ class PreviewPopup(QWidget):
             )
             shown.setDevicePixelRatio(dpr)
         self.image.setPixmap(shown)
-        self.image.resize(
-            QSize(self._logical_width(shown), self._logical_height(shown))
-        )
+        logical_w = self._logical_width(shown)
+        logical_h = self._logical_height(shown)
+        self.image.resize(QSize(logical_w, logical_h))
+        # 缩小到 100% 以下时把框也收回来，否则四周全是黑边
+        if not self._manual and self._zoom < 1.0:
+            self.image_scroll.setFixedSize(max(160, logical_w), max(120, logical_h))
+            # 当场 adjustSize 拿到的是旧 sizeHint，等这一轮事件处理完再收
+            QTimer.singleShot(0, self._shrink_to_content)
         if self._zoomable and abs(self._zoom - 1.0) >= 1e-3:
             self.meta.setText(f"{self._meta_text} · {int(round(self._zoom * 100))}%")
         else:
             self.meta.setText(self._meta_text)
+
+    def _shrink_to_content(self) -> None:
+        if self._manual or self._base is None:
+            return
+        self.layout().activate()
+        self.adjustSize()
+        if self._last is not None:
+            self._place(self._last[1])
 
     def set_zoom(self, zoom: float) -> None:
         if self._base is None or not getattr(self, "_zoomable", True):
@@ -565,6 +591,9 @@ class PreviewPopup(QWidget):
                 self.width() - self.grip.width() - 6, self.height() - self.grip.height() - 6
             )
             self.grip.raise_()
+        if getattr(self, "close_btn", None) is not None:
+            self.close_btn.move(self.width() - self.close_btn.width() - 10, 8)
+            self.close_btn.raise_()
         if self._manual and self._source is not None and self.image_scroll.isVisible():
             if not getattr(self, "_resizing", False):
                 self._resizing = True
