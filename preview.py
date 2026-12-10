@@ -10,7 +10,15 @@ import os
 import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImageReader, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QGuiApplication,
+    QImageReader,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
@@ -413,6 +421,18 @@ class PreviewController(QObject):
         paths = self.tile.selected_paths()
         if paths and self._anchor is not None:
             self.popup.show_path(paths[0], self._anchor)
+
+    def show_for(self, path: str) -> None:
+        """直接给某个文件弹预览（双击图片走这里）。"""
+        if not path:
+            return
+        if self.popup is None:
+            self.popup = PreviewPopup(self.scale)
+        else:
+            self.popup.set_scale(self.scale)
+        anchor = QCursor.pos()
+        self._anchor = anchor
+        self.popup.show_path(path, anchor)
 
     def set_scale(self, scale: float) -> None:
         self.scale = scale

@@ -1291,16 +1291,11 @@ class FolderTile(QFrame):
             self.navigate(path)
         elif looks_like_archive(path) and self.enter_archive(path):
             return
-        elif is_image(path) and self._images_in_viewer():
-            self.open_viewer(path)
+        elif is_image(path):
+            # 双击图片 = 空格那种预览浮层，不再开内置看图窗口
+            self._preview.show_for(path)
         else:
             open_with_default(path)
-
-    def _images_in_viewer(self) -> bool:
-        """图片双击是交给内置查看器（能 ← → 翻页），还是系统默认程序。"""
-        window = self.window()
-        state = getattr(window, "_state", None) or {}
-        return str(state.get("image_open", "viewer")) != "system"
 
     def visible_images(self) -> list[str]:
         """当前列表里（已筛选、已排序）的所有图片，给查看器翻页用。"""
