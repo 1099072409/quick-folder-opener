@@ -162,20 +162,22 @@ class PreviewPopup(QWidget):
                 self._set_meta(f"图片读取失败 · {_human(size)}")
         elif ext == ".pdf":
             pages = pdfthumb.page_count(path)
-            pixmap = pdfthumb.render_page(path, 760)
+            box = self.screen_box()
+            pixmap = pdfthumb.render_page(path, min(box[0], 2400))
             if pixmap is None:
-                pixmap = shellthumb.shell_thumbnail(path, 900)
+                pixmap = shellthumb.shell_thumbnail(path, min(box[0], 1600))
             if pixmap is not None:
                 page_text = f"{pages} 页 · " if pages else ""
                 self._set_meta(f"PDF · {page_text}{_human(size)} · {mtime}")
-                self._show_pixmap(pixmap)
+                self._show_pixmap(pixmap, box=box)
             else:
                 self._set_meta(f"PDF · {_human(size)} · {mtime}（无法生成预览）")
         elif ext in shellthumb.DOC_EXTS:
-            pixmap = shellthumb.shell_thumbnail(path, 900)
+            box = self.screen_box()
+            pixmap = shellthumb.shell_thumbnail(path, min(box[0], 1600))
             if pixmap is not None:
                 self._set_meta(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
-                self._show_pixmap(pixmap)
+                self._show_pixmap(pixmap, box=box)
             else:
                 self._set_meta(f"{ext.lstrip('.').upper()} · {_human(size)} · {mtime}")
                 self._show_pixmap(self._file_pixmap(name), zoomable=False)
@@ -193,6 +195,17 @@ class PreviewPopup(QWidget):
         self.raise_()
 
     # ------------------------------------------------------------------ 缩放
+    def screen_box(self) -> tuple[int, int]:
+        """整块屏幕能给的区域：PDF / Office 这种「要读的」按这个来，别挤在小框里。"""
+        screen = None
+        if self._last is not None:
+            screen = QGuiApplication.screenAt(self._last[1])
+        screen = screen or QGuiApplication.primaryScreen()
+        if screen is None:
+            return self.fit_box()
+        area = screen.availableGeometry()
+        return max(400, int(area.width() * 0.95)), max(320, int(area.height() * 0.9))
+
     def fit_box(self) -> tuple[int, int]:
         """100% 时的显示区域，随设置里的倍率变；同时不超过当前屏幕。"""
         width, height = int(FIT_WIDTH * self._scale), int(FIT_HEIGHT * self._scale)
@@ -237,13 +250,15 @@ class PreviewPopup(QWidget):
         painter.end()
         return canvas
 
-    def _show_pixmap(self, pixmap: QPixmap, zoomable: bool = True) -> None:
+    def _show_pixmap(
+        self, pixmap: QPixmap, zoomable: bool = True, box: tuple[int, int] | None = None
+    ) -> None:
         """装进预览框：先按 100% 缩到框里，滚轮再在此基础上缩放。"""
         pixmap = self._with_backdrop(pixmap)
         self._zoomable = zoomable
         self._zoom = 1.0
         self._source = pixmap
-        box_w, box_h = self.fit_box()
+        box_w, box_h = box or self.fit_box()
         if pixmap.width() > box_w or pixmap.height() > box_h:
             self._base = pixmap.scaled(
                 box_w,
