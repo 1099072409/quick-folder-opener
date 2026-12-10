@@ -274,6 +274,13 @@ class PreviewPopup(QWidget):
             self._set_meta(f"{ext or '文件'} · {_human(size)} · {mtime}")
             self._show_pixmap(self._file_pixmap(name), zoomable=False)
 
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.text.setMinimumSize(
+                min(int(560 * self._scale), max(320, avail.width() - 80)),
+                min(int(360 * self._scale), max(240, avail.height() - 200)),
+            )
         self.adjustSize()
         self._place(anchor)
         self.show()
@@ -615,6 +622,10 @@ class PreviewPopup(QWidget):
         area = screen.availableGeometry() if screen else None
         width = max(self.width(), 360)
         height = max(self.height(), 240)
+        if area is not None:
+            # 最后一道保险：窗口绝不超过屏幕，否则会跨到另一块屏幕上
+            width = min(width, area.width() - 16)
+            height = min(height, area.height() - 16)
         x = anchor.x() + 18
         y = anchor.y() - height // 2
         if area is not None:
@@ -700,7 +711,7 @@ class PreviewController(QObject):
         if not paths:
             return
         if self.popup is None:
-            self.popup = PreviewPopup(self.scale, self.tile.window())
+            self.popup = PreviewPopup(self.scale)
         else:
             self.popup.set_scale(self.scale)
         self._anchor = self.tile.mapToGlobal(self.tile.rect().center())
@@ -735,7 +746,7 @@ class PreviewController(QObject):
         if not path:
             return
         if self.popup is None:
-            self.popup = PreviewPopup(self.scale, self.tile.window())
+            self.popup = PreviewPopup(self.scale)
         else:
             self.popup.set_scale(self.scale)
         anchor = QCursor.pos()
