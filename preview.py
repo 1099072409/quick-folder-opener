@@ -268,21 +268,17 @@ class PreviewPopup(QWidget):
                 self._show_pixmap(self._file_pixmap(name), zoomable=False)
         elif ext in TEXT_EXTS:
             self._set_meta(f"{_human(size)} · {mtime}")
-            self.text.setPlainText(_read_text(path))
+            body = _read_text(path)
+            self.text.setPlainText(body)
+            self._size_text_box(body)
             self.text.show()
         else:
             self._set_meta(f"{ext or '文件'} · {_human(size)} · {mtime}")
             self._show_pixmap(self._file_pixmap(name), zoomable=False)
 
-        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            self.text.setMinimumSize(
-                min(int(560 * self._scale), max(320, avail.width() - 80)),
-                min(int(360 * self._scale), max(240, avail.height() - 200)),
-            )
         self.adjustSize()
         self._place(anchor)
+        _log_show(self, path, anchor)
         self.show()
         self.raise_()
 
@@ -320,6 +316,23 @@ class PreviewPopup(QWidget):
         self.text.setMinimumSize(int(560 * value), int(360 * value))
         if self._last is not None and self.isVisible():
             self.show_path(*self._last)
+
+    def _size_text_box(self, body: str) -> None:
+        """文本也按内容给尺寸：长行宽的给宽，短行的别撑成一片黑。"""
+        screen = QGuiApplication.screenAt(self._last[1]) if self._last else None
+        screen = screen or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else None
+        max_w = (avail.width() - 80) if avail else int(760 * self._scale)
+        max_h = (avail.height() - 200) if avail else int(520 * self._scale)
+
+        metrics = self.text.fontMetrics()
+        lines = body.splitlines() or [""]
+        longest = 0
+        for line in lines[:2000]:
+            longest = max(longest, metrics.horizontalAdvance(line))
+        width = min(max(420, longest + 48), max_w)
+        height = min(max(240, len(lines[:2000]) * metrics.lineSpacing() + 40), max_h)
+        self.text.setMinimumSize(int(width), int(height))
 
     def _set_meta(self, text: str) -> None:
         self._meta_text = text
@@ -659,6 +672,29 @@ def _read_text(path: str) -> str:
     if len(lines) > MAX_LINES:
         lines = lines[:MAX_LINES] + [f"…（仅显示前 {MAX_LINES} 行）"]
     return "\n".join(lines)
+
+
+def _log_show(popup, path: str, anchor: QPoint) -> None:
+    """把每次预览的屏幕/尺寸写一行日志，跨屏这类问题只能靠它查。"""
+    try:
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else None
+        line = (
+            f"{time.strftime('%H:%M:%S')} {os.path.basename(path)} "
+            f"anchor=({anchor.x()},{anchor.y()}) "
+            f"screen={screen.name() if screen else '?'} "
+            f"area={area.x()},{area.y()},{area.width()}x{area.height()} "
+            f"dpr={screen.devicePixelRatio() if screen else 0} "
+            f"geom={popup.x()},{popup.y()},{popup.width()}x{popup.height()} "
+            f"scroll={popup.image_scroll.width()}x{popup.image_scroll.height()} "
+            f"text={popup.text.width()}x{popup.text.height()}"
+        )
+        data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "userdata")
+        os.makedirs(data_dir, exist_ok=True)
+        with open(os.path.join(data_dir, "preview.log"), "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _human(size: int) -> str:
