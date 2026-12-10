@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -44,6 +45,60 @@ FIT_WIDTH, FIT_HEIGHT = 760, 520
 DEFAULT_SCALE = 2.0   # 默认放大到 2 倍，设置里可调
 CHECKER = 14          # 透明图片底下的棋盘格边长
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.2, 8.0, 1.15
+
+
+class _ImageLabel(QLabel):
+    """图片标签：sizeHint 报小一点，别让滚动区被图片撑成不可缩小。"""
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(80, 60)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(80, 60)
+
+
+class _SizeGrip(QWidget):
+    """右下角抓手：自己算尺寸，不走 QSizeGrip（那个会被布局最小尺寸卡住）。"""
+
+    SIZE = 16
+
+    def __init__(self, panel) -> None:
+        super().__init__(panel)
+        self.popup = panel.parent()
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        self.setToolTip("拖这里改预览框大小")
+        self._start: tuple[QPoint, int, int] | None = None
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        # 垫一层半透明深底，压在亮图上也看得见
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 120))
+        painter.drawRoundedRect(self.rect(), 4, 4)
+        painter.setPen(QColor(255, 255, 255, 220))
+        size = self.SIZE
+        for offset in (4, 8, 12):
+            painter.drawLine(size - offset, size - 1, size - 1, size - offset)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._start = (event.globalPosition().toPoint(), self.popup.width(), self.popup.height())
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._start is None:
+            return
+        start, width, height = self._start
+        delta = event.globalPosition().toPoint() - start
+        self.popup.resize_manual(width + delta.x(), height + delta.y())
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._start = None
+        event.accept()
 
 
 class PreviewPopup(QWidget):
@@ -78,7 +133,7 @@ class PreviewPopup(QWidget):
         self.meta.setObjectName("PreviewMeta")
 
         # 图片放进滚动区：放大后能拖着看，不放大时居中显示
-        self.image = QLabel()
+        self.image = _ImageLabel()
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_scroll = QScrollArea(self.panel)
         self.image_scroll.setObjectName("PreviewScroll")
@@ -86,9 +141,19 @@ class PreviewPopup(QWidget):
         self.image_scroll.setWidgetResizable(False)
         self.image_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.image_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # Ignored 策略：让布局不要拿图片尺寸当最小尺寸，否则浮层压不小
+        self.image_scroll.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
+        )
         self.image_scroll.setFixedSize(320, 220)
         self.image_scroll.viewport().installEventFilter(self)
         self.image_scroll.installEventFilter(self)
+        self.grip = _SizeGrip(self.panel)
+        self.grip.setToolTip("拖这里改预览框大小")
+        self._manual = False
+        self._user_size: tuple[int, int] | None = None   # 手动拖出来的尺寸，本次会话内记住
+        self._drag: tuple[QPoint, QPoint, int, int] | None = None
+        self.image.installEventFilter(self)
         self._source: QPixmap | None = None
         self._base: QPixmap | None = None
         self._zoom = 1.0
@@ -128,6 +193,10 @@ class PreviewPopup(QWidget):
     # ------------------------------------------------------------------ 内容
     def show_path(self, path: str, anchor: QPoint) -> None:
         self._last = (path, anchor)
+        # 渲染发生在 show() 之前，那时控件的 devicePixelRatioF() 还是 1，
+        # 所以要提前从目标屏幕取，否则高 DPI 屏上会糊
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        self._dpr = float(screen.devicePixelRatio() if screen else 1.0)
         name = os.path.basename(path)
         self.title.setText(name)
         ext = os.path.splitext(path)[1].lower()
@@ -261,7 +330,7 @@ class PreviewPopup(QWidget):
         box_w, box_h = box or self.fit_box()
         # 屏幕有缩放（比如 175%）时，按逻辑像素缩出来的图会被系统再放大一次 → 糊。
         # 所以按**物理像素**缩放，再把 dpr 设回去，显示尺寸不变但像素够了。
-        dpr = float(self.devicePixelRatioF() or 1.0)
+        dpr = float(getattr(self, "_dpr", 0) or self.devicePixelRatioF() or 1.0)
         self._dpr = dpr
         if pixmap.width() > box_w or pixmap.height() > box_h:
             scaled = pixmap.scaled(
@@ -274,11 +343,34 @@ class PreviewPopup(QWidget):
             scaled = pixmap
         scaled.setDevicePixelRatio(dpr)
         self._base = scaled
-        self.image_scroll.setFixedSize(
-            max(int(320 * self._scale), self._logical_width(self._base)),
-            max(int(220 * self._scale), self._logical_height(self._base)),
-        )
+        self._manual = False
+        self.image_scroll.setMinimumSize(0, 0)
+        self.image_scroll.setMaximumSize(16777215, 16777215)
+        if self._user_size and box is None:
+            # 用户手动拖过大小：这次也按那个尺寸来，别每换一个文件就缩回去
+            self.resize_manual(*self._user_size)
+            viewport = self.image_scroll.viewport().size()
+            self._render(pixmap, max(120, viewport.width()), max(120, viewport.height()))
+        else:
+            self.image_scroll.setFixedSize(
+                max(int(320 * self._scale), self._logical_width(self._base)),
+                max(int(220 * self._scale), self._logical_height(self._base)),
+            )
         self.image_scroll.show()
+        self._apply_zoom()
+
+    def _render(self, pixmap: QPixmap, box_w: int, box_h: int) -> None:
+        """把图画到给定的框里（不改变控件尺寸），手动缩放时反复调用。"""
+        dpr = float(getattr(self, "_dpr", 0) or self.devicePixelRatioF() or 1.0)
+        self._dpr = dpr
+        scaled = pixmap.scaled(
+            max(1, int(box_w * dpr)),
+            max(1, int(box_h * dpr)),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        self._base = scaled
         self._apply_zoom()
 
     def _logical_width(self, pixmap: QPixmap) -> int:
@@ -331,7 +423,36 @@ class PreviewPopup(QWidget):
         event.accept()
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        """滚轮落在图片/滚动区上也要缩放，不能让它变成滚动。"""
+        """图片上按住左键：能滚就平移，不能滚就挪浮层；滚轮照旧是缩放。"""
+        if obj is getattr(self, "image", None):
+            kind = event.type()
+            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                bar_h = self.image_scroll.horizontalScrollBar()
+                bar_v = self.image_scroll.verticalScrollBar()
+                self._drag = (
+                    event.globalPosition().toPoint(),
+                    self.pos(),
+                    bar_h.value(),
+                    bar_v.value(),
+                )
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                return True
+            if kind == QEvent.Type.MouseMove and self._drag is not None:
+                start, origin, value_h, value_v = self._drag
+                delta = event.globalPosition().toPoint() - start
+                bar_h = self.image_scroll.horizontalScrollBar()
+                bar_v = self.image_scroll.verticalScrollBar()
+                if bar_h.maximum() > bar_h.minimum() or bar_v.maximum() > bar_v.minimum():
+                    bar_h.setValue(value_h - delta.x())
+                    bar_v.setValue(value_v - delta.y())
+                else:
+                    self.move(origin + delta)   # 图不溢出就整块挪走
+                return True
+            if kind == QEvent.Type.MouseButtonRelease and self._drag is not None:
+                self._drag = None
+                self.unsetCursor()
+                return True
+        # 滚轮落在图片/滚动区上也要缩放，不能让它变成滚动
         if event.type() == QEvent.Type.Wheel and obj in (
             self.image_scroll,
             self.image_scroll.viewport(),
@@ -384,6 +505,30 @@ class PreviewPopup(QWidget):
         painter.drawText(QRectF(14, 8, 92, 124), Qt.AlignmentFlag.AlignCenter, ext[:6])
         painter.end()
         return pixmap
+
+    def resize_manual(self, width: int, height: int) -> None:
+        """手动拖出来的尺寸：同步把图片区撑开，再改窗口。"""
+        self._manual = True
+        width = max(360, int(width))
+        height = max(300, int(height))
+        self._user_size = (width, height)
+        chrome_w = max(0, self.width() - self.image_scroll.width())
+        chrome_h = max(0, self.height() - self.image_scroll.height())
+        self.image_scroll.setFixedSize(max(160, width - chrome_w), max(140, height - chrome_h))
+        # 显式给一个下限，否则布局会拿图片尺寸当最小尺寸、窗口压不下去
+        self.setMinimumSize(360, 300)
+        self.resize(width, height)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if getattr(self, "grip", None) is not None:
+            self.grip.move(
+                self.width() - self.grip.width() - 6, self.height() - self.grip.height() - 6
+            )
+            self.grip.raise_()
+        if self._manual and self._source is not None and self.image_scroll.isVisible():
+            viewport = self.image_scroll.viewport().size()
+            self._render(self._source, max(120, viewport.width()), max(120, viewport.height()))
 
     def _place(self, anchor: QPoint) -> None:
         screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
