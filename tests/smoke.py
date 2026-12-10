@@ -741,9 +741,11 @@ def main() -> int:
     canvas.save(demo_image)
     popup = preview.PreviewPopup()
     popup.show_path(demo_image, __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(10, 10))
-    base = popup.image.pixmap().width()
+    base = popup._logical_width(popup.image.pixmap())
     box_w, _box_h = popup.fit_box()
     check("图片按框缩放", base == box_w)
+    check("按物理像素渲染（高 DPI 不糊）",
+          popup.image.pixmap().width() >= int(box_w * popup.devicePixelRatioF() - 2))
     popup.set_zoom(2.0)
     check("放大后像素变大", popup.image.pixmap().width() > base)
     check("信息行标出百分比", "200%" in popup.meta.text())

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -259,25 +259,40 @@ class PreviewPopup(QWidget):
         self._zoom = 1.0
         self._source = pixmap
         box_w, box_h = box or self.fit_box()
+        # 屏幕有缩放（比如 175%）时，按逻辑像素缩出来的图会被系统再放大一次 → 糊。
+        # 所以按**物理像素**缩放，再把 dpr 设回去，显示尺寸不变但像素够了。
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        self._dpr = dpr
         if pixmap.width() > box_w or pixmap.height() > box_h:
-            self._base = pixmap.scaled(
-                box_w,
-                box_h,
+            scaled = pixmap.scaled(
+                max(1, int(box_w * dpr)),
+                max(1, int(box_h * dpr)),
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
         else:
-            self._base = pixmap
+            scaled = pixmap
+        scaled.setDevicePixelRatio(dpr)
+        self._base = scaled
         self.image_scroll.setFixedSize(
-            max(int(320 * self._scale), self._base.width()),
-            max(int(220 * self._scale), self._base.height()),
+            max(int(320 * self._scale), self._logical_width(self._base)),
+            max(int(220 * self._scale), self._logical_height(self._base)),
         )
         self.image_scroll.show()
         self._apply_zoom()
 
+    def _logical_width(self, pixmap: QPixmap) -> int:
+        dpr = float(pixmap.devicePixelRatio() or 1.0)
+        return int(round(pixmap.width() / dpr))
+
+    def _logical_height(self, pixmap: QPixmap) -> int:
+        dpr = float(pixmap.devicePixelRatio() or 1.0)
+        return int(round(pixmap.height() / dpr))
+
     def _apply_zoom(self) -> None:
         if self._base is None:
             return
+        dpr = float(self._base.devicePixelRatio() or 1.0)
         if abs(self._zoom - 1.0) < 1e-3:
             shown = self._base
         else:
@@ -287,8 +302,11 @@ class PreviewPopup(QWidget):
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
+            shown.setDevicePixelRatio(dpr)
         self.image.setPixmap(shown)
-        self.image.resize(shown.size())
+        self.image.resize(
+            QSize(self._logical_width(shown), self._logical_height(shown))
+        )
         if self._zoomable and abs(self._zoom - 1.0) >= 1e-3:
             self.meta.setText(f"{self._meta_text} · {int(round(self._zoom * 100))}%")
         else:
@@ -328,7 +346,8 @@ class PreviewPopup(QWidget):
         reader.setAutoTransform(True)
         size = reader.size()
         box_w, box_h = self.fit_box()
-        limit_w, limit_h = max(2000, box_w * 2), max(1600, box_h * 2)
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        limit_w, limit_h = max(2000, box_w * 2) * dpr, max(1600, box_h * 2) * dpr
         if size.isValid() and (size.width() > limit_w or size.height() > limit_h):
             reader.setScaledSize(size.scaled(limit_w, limit_h, Qt.AspectRatioMode.KeepAspectRatio))
         image = reader.read()
