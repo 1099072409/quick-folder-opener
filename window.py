@@ -2249,9 +2249,10 @@ class MainWindow(QMainWindow):
         current_scale = self._preview_scale()
         for label, value in (
             ("1 倍（原始）", 1.0),
-            ("1.25 倍", 1.25),
-            ("1.5 倍（默认）", 1.5),
-            ("2 倍", 2.0),
+            ("1.5 倍", 1.5),
+            ("2 倍（默认）", 2.0),
+            ("2.5 倍", 2.5),
+            ("3 倍", 3.0),
         ):
             action = preview_menu.addAction(label)
             action.setCheckable(True)
@@ -3438,9 +3439,9 @@ class MainWindow(QMainWindow):
 
     def _preview_scale(self) -> float:
         try:
-            return float(self._state.get("preview_scale", 1.5) or 1.5)
+            return float(self._state.get("preview_scale", 2.0) or 2.0)
         except (TypeError, ValueError):
-            return 1.5
+            return 2.0
 
     def _apply_preview_scale(self, tile) -> None:
         """空格预览的显示倍率：默认 1.5，设置里可调。"""

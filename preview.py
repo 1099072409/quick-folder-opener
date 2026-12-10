@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -41,13 +41,21 @@ MAX_TEXT_BYTES = 300_000
 MAX_LINES = 300
 # 预览框最大显示区域（逻辑像素）；滚轮缩放以此为 100%
 FIT_WIDTH, FIT_HEIGHT = 760, 520
-DEFAULT_SCALE = 1.5   # 默认放大到 1.5 倍，设置里可调
+DEFAULT_SCALE = 2.0   # 默认放大到 2 倍，设置里可调
+CHECKER = 14          # 透明图片底下的棋盘格边长
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.2, 8.0, 1.15
 
 
 class PreviewPopup(QWidget):
-    def __init__(self, scale: float = DEFAULT_SCALE) -> None:
-        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+    def __init__(self, scale: float = DEFAULT_SCALE, parent=None) -> None:
+        # 用 Tool 而不是 ToolTip：ToolTip 会一直压在所有窗口上面，
+        # Tool 只浮在自己的主窗口之上，切到别的程序就自然退到后面。
+        super().__init__(
+            parent,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
         self._scale = max(0.6, min(3.0, float(scale or DEFAULT_SCALE)))
         self._last: tuple[str, QPoint] | None = None
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -194,8 +202,8 @@ class PreviewPopup(QWidget):
         screen = screen or QGuiApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
-            width = min(width, int(area.width() * 0.92))
-            height = min(height, int(area.height() * 0.85))
+            width = min(width, int(area.width() * 0.95))
+            height = min(height, int(area.height() * 0.9))
         return max(320, width), max(220, height)
 
     def set_scale(self, scale: float) -> None:
@@ -212,8 +220,26 @@ class PreviewPopup(QWidget):
         self._meta_text = text
         self.meta.setText(text)
 
+    def _with_backdrop(self, pixmap: QPixmap) -> QPixmap:
+        """带透明的图铺一层浅色棋盘格：透明 PNG 里的黑字在深色底上才看得见。"""
+        if not pixmap.hasAlphaChannel():
+            return pixmap
+        canvas = QPixmap(pixmap.size())
+        painter = QPainter(canvas)
+        painter.fillRect(canvas.rect(), QColor("#f5f5f5"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#dcdcdc"))
+        for y in range(0, canvas.height(), CHECKER):
+            for x in range(0, canvas.width(), CHECKER):
+                if (x // CHECKER + y // CHECKER) % 2:
+                    painter.drawRect(x, y, CHECKER, CHECKER)
+        painter.drawPixmap(0, 0, pixmap)
+        painter.end()
+        return canvas
+
     def _show_pixmap(self, pixmap: QPixmap, zoomable: bool = True) -> None:
         """装进预览框：先按 100% 缩到框里，滚轮再在此基础上缩放。"""
+        pixmap = self._with_backdrop(pixmap)
         self._zoomable = zoomable
         self._zoom = 1.0
         self._source = pixmap
@@ -335,7 +361,17 @@ class PreviewPopup(QWidget):
         if area is not None:
             x = min(x, area.right() - width - 8)
             y = max(area.top() + 8, min(y, area.bottom() - height - 8))
+        parent = self.parentWidget()
+        if parent is not None:
+            # 有父窗口时 setGeometry 用的是父坐标，先把全局坐标换算过去
+            local = parent.mapFromGlobal(QPoint(int(x), int(y)))
+            x, y = local.x(), local.y()
         self.setGeometry(int(x), int(y), int(width), int(height))
+
+    def global_rect(self) -> QRect:
+        """浮层在屏幕上的位置（父坐标换算回全局）。"""
+        point = self.mapToGlobal(QPoint(0, 0))
+        return QRect(point, self.size())
 
 
 def _read_text(path: str) -> str:
@@ -396,7 +432,7 @@ class PreviewController(QObject):
             # 点/滚在列表里 = 换文件或滚走，预览跟着收起；点浮层自己不算
             if self.popup is not None and self.popup.isVisible():
                 pos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else None
-                if pos is None or not self.popup.geometry().contains(pos):
+                if pos is None or not self.popup.global_rect().contains(pos):
                     self.hide()
         return super().eventFilter(obj, event)
 
@@ -408,7 +444,7 @@ class PreviewController(QObject):
         if not paths:
             return
         if self.popup is None:
-            self.popup = PreviewPopup(self.scale)
+            self.popup = PreviewPopup(self.scale, self.tile.window())
         else:
             self.popup.set_scale(self.scale)
         self._anchor = self.tile.mapToGlobal(self.tile.rect().center())
@@ -427,7 +463,7 @@ class PreviewController(QObject):
         if not path:
             return
         if self.popup is None:
-            self.popup = PreviewPopup(self.scale)
+            self.popup = PreviewPopup(self.scale, self.tile.window())
         else:
             self.popup.set_scale(self.scale)
         anchor = QCursor.pos()
