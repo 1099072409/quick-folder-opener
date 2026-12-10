@@ -328,6 +328,7 @@ class PreviewPopup(QWidget):
         self._zoom = 1.0
         self._source = pixmap
         box_w, box_h = box or self.fit_box()
+        box_w, box_h = self._clamp_box(box_w, box_h)
         # 屏幕有缩放（比如 175%）时，按逻辑像素缩出来的图会被系统再放大一次 → 糊。
         # 所以按**物理像素**缩放，再把 dpr 设回去，显示尺寸不变但像素够了。
         dpr = float(getattr(self, "_dpr", 0) or self.devicePixelRatioF() or 1.0)
@@ -520,6 +521,22 @@ class PreviewPopup(QWidget):
         painter.end()
         return pixmap
 
+    def _clamp_box(self, width: int, height: int) -> tuple[int, int]:
+        """框再大也不能超出屏幕：否则浮层比屏幕还高，只能看到一角（PDF 那张就是这样）。"""
+        screen = None
+        if self._last is not None:
+            screen = QGuiApplication.screenAt(self._last[1])
+        screen = screen or QGuiApplication.primaryScreen()
+        if screen is None:
+            return width, height
+        area = screen.availableGeometry()
+        chrome_w = max(self._chrome_w(), 28)
+        chrome_h = max(self._chrome_h(), 76)
+        return (
+            max(200, min(width, area.width() - chrome_w - 16)),
+            max(150, min(height, area.height() - chrome_h - 16)),
+        )
+
     def _chrome_w(self) -> int:
         return max(0, self.width() - self.image_scroll.width())
 
@@ -529,14 +546,14 @@ class PreviewPopup(QWidget):
     def resize_manual(self, width: int, height: int) -> None:
         """手动拖出来的尺寸：同步把图片区撑开，再改窗口。"""
         self._manual = True
-        width = max(360, int(width))
-        height = max(300, int(height))
+        width = max(480, int(width))
+        height = max(360, int(height))
         self._user_size = (width, height)
         chrome_w = self._chrome_w()
         chrome_h = self._chrome_h()
         self.image_scroll.setFixedSize(max(160, width - chrome_w), max(140, height - chrome_h))
         # 显式给一个下限，否则布局会拿图片尺寸当最小尺寸、窗口压不下去
-        self.setMinimumSize(360, 300)
+        self.setMinimumSize(480, 360)
         self.resize(width, height)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -547,8 +564,20 @@ class PreviewPopup(QWidget):
             )
             self.grip.raise_()
         if self._manual and self._source is not None and self.image_scroll.isVisible():
-            viewport = self.image_scroll.viewport().size()
-            self._render(self._source, max(120, viewport.width()), max(120, viewport.height()))
+            if not getattr(self, "_resizing", False):
+                self._resizing = True
+                try:
+                    # 窗口被拖小/拖大时，滚动区跟着变，否则内容被裁掉（只看到一角）
+                    inner_w = max(120, self.width() - self._chrome_w())
+                    inner_h = max(120, self.height() - self._chrome_h())
+                    if (
+                        abs(self.image_scroll.width() - inner_w) > 1
+                        or abs(self.image_scroll.height() - inner_h) > 1
+                    ):
+                        self.image_scroll.setFixedSize(inner_w, inner_h)
+                    self._render(self._source, inner_w, inner_h)
+                finally:
+                    self._resizing = False
 
     def _place(self, anchor: QPoint) -> None:
         screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
