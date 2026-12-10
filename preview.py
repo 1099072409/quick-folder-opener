@@ -347,8 +347,17 @@ class PreviewPopup(QWidget):
         self.image_scroll.setMinimumSize(0, 0)
         self.image_scroll.setMaximumSize(16777215, 16777215)
         if self._user_size and box is None:
-            # 用户手动拖过大小：这次也按那个尺寸来，别每换一个文件就缩回去
-            self.resize_manual(*self._user_size)
+            # 手动尺寸当**上限**用：图没这么大时框跟着缩回去，否则两边全是黑边
+            natural_w = self._logical_width(self._base) + self._chrome_w()
+            natural_h = self._logical_height(self._base) + self._chrome_h()
+            width = min(self._user_size[0], max(360, natural_w))
+            height = min(self._user_size[1], max(300, natural_h))
+            self._manual = True
+            self.image_scroll.setFixedSize(
+                max(160, width - self._chrome_w()), max(140, height - self._chrome_h())
+            )
+            self.setMinimumSize(360, 300)
+            self.resize(width, height)
             viewport = self.image_scroll.viewport().size()
             self._render(pixmap, max(120, viewport.width()), max(120, viewport.height()))
         else:
@@ -506,14 +515,20 @@ class PreviewPopup(QWidget):
         painter.end()
         return pixmap
 
+    def _chrome_w(self) -> int:
+        return max(0, self.width() - self.image_scroll.width())
+
+    def _chrome_h(self) -> int:
+        return max(0, self.height() - self.image_scroll.height())
+
     def resize_manual(self, width: int, height: int) -> None:
         """手动拖出来的尺寸：同步把图片区撑开，再改窗口。"""
         self._manual = True
         width = max(360, int(width))
         height = max(300, int(height))
         self._user_size = (width, height)
-        chrome_w = max(0, self.width() - self.image_scroll.width())
-        chrome_h = max(0, self.height() - self.image_scroll.height())
+        chrome_w = self._chrome_w()
+        chrome_h = self._chrome_h()
         self.image_scroll.setFixedSize(max(160, width - chrome_w), max(140, height - chrome_h))
         # 显式给一个下限，否则布局会拿图片尺寸当最小尺寸、窗口压不下去
         self.setMinimumSize(360, 300)
