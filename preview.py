@@ -347,11 +347,15 @@ class PreviewPopup(QWidget):
         self.image_scroll.setMinimumSize(0, 0)
         self.image_scroll.setMaximumSize(16777215, 16777215)
         if self._user_size and box is None:
-            # 手动尺寸当**上限**用：图没这么大时框跟着缩回去，否则两边全是黑边
-            natural_w = self._logical_width(self._base) + self._chrome_w()
-            natural_h = self._logical_height(self._base) + self._chrome_h()
-            width = min(self._user_size[0], max(360, natural_w))
-            height = min(self._user_size[1], max(300, natural_h))
+            # 手动尺寸当**上限**：先算这张图在那个框里实际能占多大，再按「图 + 边框」收框，
+            # 不然竖图/横图一切换就留一圈黑边
+            inner_w = max(120, self._user_size[0] - self._chrome_w())
+            inner_h = max(120, self._user_size[1] - self._chrome_h())
+            ratio = min(inner_w / max(1, pixmap.width()), inner_h / max(1, pixmap.height()), 1.0)
+            fitted_w = max(1, int(pixmap.width() * ratio))
+            fitted_h = max(1, int(pixmap.height() * ratio))
+            width = min(self._user_size[0], max(360, fitted_w + self._chrome_w()))
+            height = min(self._user_size[1], max(300, fitted_h + self._chrome_h()))
             self._manual = True
             self.image_scroll.setFixedSize(
                 max(160, width - self._chrome_w()), max(140, height - self._chrome_h())
@@ -361,9 +365,10 @@ class PreviewPopup(QWidget):
             viewport = self.image_scroll.viewport().size()
             self._render(pixmap, max(120, viewport.width()), max(120, viewport.height()))
         else:
+            # 尺寸就按图来，别再给一个比图还大的最小宽度——那会变成左右黑边
             self.image_scroll.setFixedSize(
-                max(int(320 * self._scale), self._logical_width(self._base)),
-                max(int(220 * self._scale), self._logical_height(self._base)),
+                max(160, self._logical_width(self._base)),
+                max(120, self._logical_height(self._base)),
             )
         self.image_scroll.show()
         self._apply_zoom()
