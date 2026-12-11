@@ -628,7 +628,12 @@ def main() -> int:
     check("能列出打开 txt 的程序", isinstance(rows, list))
     check("列出来的都有 exe 路径", all(os.path.isfile(row["exe"]) for row in rows))
     check("每个都有名字", all(row["name"] for row in rows))
-    check("不存在的扩展名给空列表", openwith_dialog.handlers_for(".zzz-unknown") == [])
+    unknown = openwith_dialog.handlers_for(".zzz-unknown")
+    check("陌生扩展名不报错", isinstance(unknown, list))
+    check("陌生扩展名给的是兜底程序（或空）", all(os.path.isfile(r["exe"]) for r in unknown))
+    check("默认程序排在最前", all(
+        not r.get("default") for r in openwith_dialog.handlers_for(".docx")[1:]
+    ))
     dialog = openwith_dialog.OpenWithDialog(os.path.join(tmp, "x.txt"))
     check("对话框能建起来", dialog.list.count() >= 1)
     check("默认不是走系统选择框", dialog.use_shell is False)

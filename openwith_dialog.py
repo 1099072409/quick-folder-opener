@@ -65,10 +65,49 @@ def _app_path(exe_name: str) -> str:
     return ""
 
 
+KNOWN_APPS = {
+    "winword": "Word",
+    "excel": "Excel",
+    "powerpnt": "PowerPoint",
+    "msaccess": "Access",
+    "outlook": "Outlook",
+    "onenote": "OneNote",
+    "visio": "Visio",
+    "mspub": "Publisher",
+    "wps": "WPS Office",
+    "et": "WPS 表格",
+    "wpp": "WPS 演示",
+    "notepad": "记事本",
+    "notepad++": "Notepad++",
+    "code": "VS Code",
+    "msedge": "Edge",
+    "chrome": "Chrome",
+    "firefox": "Firefox",
+    "mspaint": "画图",
+    "photos": "照片",
+    "explorer": "资源管理器",
+    "7zfm": "7-Zip",
+    "winrar": "WinRAR",
+    "acrobat": "Acrobat",
+    "acrord32": "Acrobat Reader",
+    "photoshop": "Photoshop",
+    "illustrator": "Illustrator",
+    "rstudio": "RStudio",
+    "rguirunner": "R GUI",
+    "jabref": "JabRef",
+    "zotero": "Zotero",
+    "vlc": "VLC",
+    "potplayermini64": "PotPlayer",
+}
+
+
 def _app_name(exe: str) -> str:
     """程序自己登记的名字（ApplicationName / FriendlyAppName），没有就用文件名。"""
     winreg = _reg()
     base = os.path.basename(exe)
+    known = KNOWN_APPS.get(os.path.splitext(base)[0].lower())
+    if known:
+        return known
     for sub in ("Application\\ApplicationName", "FriendlyAppName"):
         for hive in (winreg.HKEY_CLASSES_ROOT, winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
             root = "Applications" if hive == winreg.HKEY_CLASSES_ROOT else (
@@ -78,6 +117,18 @@ def _app_name(exe: str) -> str:
             if name:
                 return name
     return os.path.splitext(base)[0]
+
+
+def _default_progid(ext: str) -> str:
+    winreg = _reg()
+    for hive, path in (
+        (winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{ext}"),
+        (winreg.HKEY_CLASSES_ROOT, ext),
+    ):
+        value = _read(hive, path, "")
+        if value:
+            return value
+    return ""
 
 
 def handlers_for(ext: str) -> list[dict]:
@@ -134,8 +185,104 @@ def handlers_for(ext: str) -> list[dict]:
     except Exception:  # noqa: BLE001
         pass
 
+    # ③ 用户自己的「打开方式」列表：HKCU\...\FileExts\.ext\OpenWithList
+    user_list = (
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+        + f"\\{ext}\\OpenWithList"
+    )
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, user_list) as key:
+            index = 0
+            while True:
+                try:
+                    name, value, _kind = winreg.EnumValue(key, index)
+                except OSError:
+                    break
+                index += 1
+                if name.lower() == "mruList":
+                    continue
+                if isinstance(value, str) and value.lower().endswith(".exe"):
+                    add(_app_path(value) or _exe_from_command(
+                        _read(winreg.HKEY_CLASSES_ROOT, f"Applications\\{value}\\shell\\open\\command")
+                    ))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ④ 程序自己声明支持的扩展名：HKCR\Applications\*.exe\SupportedTypes
+    #    Office（WINWORD/EXCEL/POWERPNT）就是靠这个登记的，光看 .docx 的 OpenWithProgids 抓不到
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "Applications") as apps:
+            index = 0
+            while True:
+                try:
+                    exe_name = winreg.EnumKey(apps, index)
+                except OSError:
+                    break
+                index += 1
+                if not exe_name.lower().endswith(".exe"):
+                    continue
+                supported = []
+                try:
+                    with winreg.OpenKey(
+                        winreg.HKEY_CLASSES_ROOT, f"Applications\\{exe_name}\\SupportedTypes"
+                    ) as key:
+                        sub = 0
+                        while True:
+                            try:
+                                value_name, _v, _k = winreg.EnumValue(key, sub)
+                            except OSError:
+                                break
+                            sub += 1
+                            supported.append(value_name.lower())
+                except Exception:  # noqa: BLE001
+                    continue
+                if ext not in supported:
+                    continue
+                command = _read(
+                    winreg.HKEY_CLASSES_ROOT, f"Applications\\{exe_name}\\shell\\open\\command"
+                )
+                add(_exe_from_command(command) or _app_path(exe_name))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ⑤ 用户级的 OpenWithProgids（HKCU 覆盖 HKCR 的那部分）
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+            + f"\\{ext}\\OpenWithProgids",
+        ) as key:
+            index = 0
+            while True:
+                try:
+                    progid, _v, _k = winreg.EnumValue(key, index)
+                except OSError:
+                    break
+                index += 1
+                add(_exe_from_command(
+                    _read(winreg.HKEY_CLASSES_ROOT, f"{progid}\\shell\\open\\command")
+                ))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ⑥ 默认打开方式也列出来（放最前面），它往往就是用户最想用的那个
+    default_exe = _exe_from_command(
+        _read(winreg.HKEY_CLASSES_ROOT, f"{_default_progid(ext)}\\shell\\open\\command")
+    )
+    add(default_exe)
+    if default_exe:
+        key = os.path.normcase(default_exe)
+        if key in found:
+            found[key]["default"] = True
+
     rows = list(found.values())
-    rows.sort(key=lambda row: row["name"].lower())
+    rows.sort(key=lambda row: (not row.get("default"), row["name"].lower()))
+    if not rows:
+        # 这类文件没有登记过任何程序：给几个装了的常用程序，总比空列表强
+        for exe_name in ("notepad.exe", "Code.exe", "vlc.exe", "msedge.exe"):
+            add(_app_path(exe_name))
+        rows = list(found.values())
+        rows.sort(key=lambda row: row["name"].lower())
     return rows
 
 
@@ -179,7 +326,8 @@ class OpenWithDialog(QDialog):
         layout.addWidget(self.list, 1)
 
         for row in handlers_for(ext):
-            item = QListWidgetItem(QIcon(row["exe"]), row["name"])
+            label = row["name"] + ("（默认）" if row.get("default") else "")
+            item = QListWidgetItem(QIcon(row["exe"]), label)
             item.setData(Qt.ItemDataRole.UserRole, row["exe"])
             item.setToolTip(row["exe"])
             self.list.addItem(item)
