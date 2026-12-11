@@ -147,6 +147,15 @@ class FileSortProxy(QSortFilterProxyModel):
         self._link_cache = {}
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):  # noqa: N802
+        # 名字被列宽截断时，鼠标停上去看全名（不改变现有列宽）
+        if index.isValid() and role == Qt.ItemDataRole.ToolTipRole:
+            source = self.mapToSource(index)
+            model = self.sourceModel()
+            path = model.filePath(source) if model is not None else ""
+            if path:
+                name = os.path.basename(path) or path
+                return name if index.column() != 0 else f"{name}\n{path}"
+            return None
         if index.isValid() and index.column() == 0 and role == Qt.ItemDataRole.DisplayRole:
             src = self.mapToSource(index)
             path = self.sourceModel().filePath(src) if src.isValid() else ""
@@ -1266,7 +1275,19 @@ class FolderTile(QFrame):
             text += f" · {prefix}{human_size(self._size_total)}"
         if selected:
             _count, size = selected_summary(selected)
+            if len(selected) == 1:
+                # 只选了一个就把名字放最前面；太长就中间省略（头尾都留着，比列里截断有用）
+                full = os.path.basename(selected[0]) or selected[0]
+                metrics = self.status_label.fontMetrics()
+                room = max(80, int(max(120, self.status_label.width()) * 0.62))
+                name = metrics.elidedText(full, Qt.TextElideMode.ElideMiddle, room)
+                self.status_label.setToolTip(full)
+                text = f"{name} · " + text
+            else:
+                self.status_label.setToolTip("")
             text += f" · 已选 {len(selected)} 项 · {format_size(size)}"
+        if len(selected) != 1:
+            self.status_label.setToolTip("")
         self.status_label.setText(text)
 
     # ------------------------------------------------------------------ 操作
