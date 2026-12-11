@@ -101,6 +101,17 @@ def dir_display_name(path: str) -> str:
     return p.name or p.anchor.rstrip("\\/") or path
 
 
+RUNNABLE_EXTS = {
+    ".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe", ".js", ".jse",
+    ".wsf", ".wsh", ".lnk", ".reg", ".inf", ".msc", ".cpl", ".scr", ".jar",
+}
+
+
+def _is_runnable(path: str) -> bool:
+    """能不能「以管理员身份运行」：可执行类文件才给这一项。"""
+    return os.path.splitext(path)[1].lower() in RUNNABLE_EXTS
+
+
 class _HoverTip(QObject):
     """鼠标停 0.2 秒就弹出完整文件名。Qt 默认要 0.7 秒，太慢。"""
 
@@ -1558,6 +1569,10 @@ class FolderTile(QFrame):
         if not launch(dialog.chosen, path):
             self.notice.emit(f"启动失败：{os.path.basename(dialog.chosen)}")
 
+    def _run_as_admin(self, path: str) -> None:
+        _ok, message = shellops.run_as_admin(path)
+        self.notice.emit(message)
+
     def _open_with_shell(self, path: str) -> None:
         owner = 0
         try:
@@ -1656,6 +1671,10 @@ class FolderTile(QFrame):
                 viewer_action = QAction("用内置查看器打开（← → 翻页）", menu)
                 viewer_action.triggered.connect(lambda: self.open_viewer(first))
                 menu.addAction(viewer_action)
+            if not is_dir and len(paths) == 1 and _is_runnable(first):
+                admin_action = QAction("以管理员身份运行", menu)
+                admin_action.triggered.connect(lambda: self._run_as_admin(first))
+                menu.addAction(admin_action)
             if not is_dir:
                 openas_action = QAction("打开方式…", menu)
                 openas_action.triggered.connect(lambda: self._open_with(first))

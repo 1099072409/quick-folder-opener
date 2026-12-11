@@ -553,6 +553,34 @@ def set_via_explorer(flag: bool) -> None:
     VIA_EXPLORER = bool(flag)
 
 
+def run_as_admin(path: str) -> tuple[bool, str]:
+    """以管理员身份运行（ShellExecuteW 的 runas 动词，会弹 UAC）。
+
+    返回 (是否成功, 说明)。UAC 里点「否」会拿到 1223（ERROR_CANCELLED）。
+    """
+    target = os.path.normpath(path)
+    if not os.path.exists(target):
+        return False, "文件不存在"
+    if not sys.platform.startswith("win"):
+        return False, "只支持 Windows"
+    import ctypes
+
+    try:
+        result = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", target, None, os.path.dirname(target), 1
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, f"启动失败：{exc}"
+    if result > 32:
+        _log(f"run_as_admin {target}")
+        return True, "已以管理员身份启动"
+    if result == 5:
+        return False, "被拒绝（可能没有权限）"
+    if result == 1223 or result == 0:
+        return False, "在 UAC 里取消了"
+    return False, f"启动失败（ShellExecute 返回 {result}）"
+
+
 def open_default(path: str, via_explorer: bool | None = None) -> bool:
     """用系统默认程序打开。
 
