@@ -24,6 +24,23 @@ from selectdrag import SelectDragFilter
 import clipboard_win
 import fileops
 
+_DND_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "userdata", "dnd.log")
+
+
+def _log(text: str) -> None:
+    """拖放诊断：出问题时看这个文件就知道卡在哪一步。"""
+    try:
+        os.makedirs(os.path.dirname(_DND_LOG), exist_ok=True)
+        if os.path.exists(_DND_LOG) and os.path.getsize(_DND_LOG) > 200_000:
+            with open(_DND_LOG, encoding="utf-8") as handle:
+                tail = handle.readlines()[-300:]
+            with open(_DND_LOG, "w", encoding="utf-8") as handle:
+                handle.writelines(tail)
+        with open(_DND_LOG, "a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+    except OSError:
+        pass
+
 
 class _TransferWorker(QThread):
     done = Signal(object)
@@ -129,10 +146,13 @@ class PaneDropFilter(QObject):
 
         if etype == QEvent.Type.Drop:
             paths = self._paths(event.mimeData())
+            _log(f"drop n={len(paths)} target_view={self.view.objectName() or 'list'} "
+                 f"tile={os.path.basename(self.tile.current_path)}")
             if not paths:
                 event.ignore()
                 return True
             if self._busy():
+                _log("drop 被拒：上一个传输还没结束")
                 self.window.status.showMessage("上一个拖放还在处理中，请稍候…", 3000)
                 event.ignore()
                 return True
@@ -158,7 +178,8 @@ class PaneDropFilter(QObject):
                 return True
             if skipped:
                 self.window.status.showMessage(f"跳过 {skipped} 个（已在目标文件夹里）", 3000)
-            self._start_transfer(paths, target, action)
+            ok = self._start_transfer(paths, target, action)
+            _log(f"transfer start={ok} n={len(paths)} action={action.name} target={target}")
             event.setDropAction(action)
             event.accept()
             return True

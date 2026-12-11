@@ -201,6 +201,8 @@ class PreviewPopup(QWidget):
             """
         )
         self.text.hide()
+        for widget in (self.panel, self.title, self.meta):
+            widget.installEventFilter(self)
         self.hide()
 
     # ------------------------------------------------------------------ 内容
@@ -502,6 +504,10 @@ class PreviewPopup(QWidget):
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         """图片上按住左键：能滚就平移，不能滚就挪浮层；滚轮照旧是缩放。"""
+        # 点标题/信息/空白处 = 关掉浮层（Tool 窗口不会像 ToolTip 那样自己消失，会挡住列表）
+        if obj in (self.panel, self.title, self.meta) and event.type() == QEvent.Type.MouseButtonPress:
+            self.hide()
+            return True
         if obj is getattr(self, "image", None):
             kind = event.type()
             if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:

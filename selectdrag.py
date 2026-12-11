@@ -126,6 +126,12 @@ class SelectDragFilter(QObject):
     def _start_drag(self) -> None:
         self._dragging = True
         paths = self.tile.selected_paths()
+        try:
+            import dnd
+
+            dnd._log(f"drag start n={len(paths)} view={self.view.objectName() or 'list'}")
+        except Exception:  # noqa: BLE001
+            pass
         if not paths:
             self._reset()
             return
