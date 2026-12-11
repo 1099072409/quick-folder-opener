@@ -634,6 +634,11 @@ def main() -> int:
     check("默认程序排在最前", all(
         not r.get("default") for r in openwith_dialog.handlers_for(".docx")[1:]
     ))
+    check("扩展名类别覆盖够广", len(openwith_dialog.EXT_CATEGORY) > 150)
+    check("能读到候选 progid", isinstance(openwith_dialog._progids_for(".docx"), list))
+    check("每个类别都有兜底程序", all(
+        openwith_dialog.CATEGORY_APPS.get(cat) for cat in set(openwith_dialog.EXT_CATEGORY.values())
+    ))
     dialog = openwith_dialog.OpenWithDialog(os.path.join(tmp, "x.txt"))
     check("对话框能建起来", dialog.list.count() >= 1)
     check("默认不是走系统选择框", dialog.use_shell is False)

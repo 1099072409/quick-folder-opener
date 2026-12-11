@@ -16,11 +16,13 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QMessageBox,
     QListWidgetItem,
     QPushButton,
     QVBoxLayout,
@@ -155,14 +157,21 @@ for _exts, _cat in (
     (".xls .xlsx .xlsm .xlt .xltx .csv .tsv .ods .et", "office-sheet"),
     (".ppt .pptx .pptm .pot .potx .pps .ppsx .odp .wpp", "office-slide"),
     (".one .vsd .vsdx .mpp .pub", "office"),
-    (".txt .log .ini .cfg .conf .json .yml .yaml .xml .html .htm .css .js .ts .py .ps1 .bat .cmd "
-     ".sh .sql .toml .md .markdown", "text"),
-    (".r .rmd .qmd .ipynb .rds .rda .rdata .do .sas .sav .dta", "code"),
-    (".png .jpg .jpeg .gif .bmp .webp .ico .tif .tiff .svg .psd .ai .heic .raw .cr2 .nef", "image"),
-    (".mp4 .mkv .avi .mov .wmv .flv .webm .m4v .mp3 .wav .flac .aac .m4a .ogg .wma .srt .ass", "media"),
-    (".zip .rar .7z .tar .gz .bz2 .xz .tgz .cab .iso", "archive"),
-    (".pdf .djvu .epub .mobi", "pdf"),
-    (".sav .dta .sas7bdat .feather .parquet .h5 .hdf5 .nc .mat", "data"),
+    (".txt .log .ini .cfg .conf .json .yml .yaml .xml .html .htm .css .js .ts .jsx .tsx .vue .py "
+     ".ps1 .bat .cmd .sh .bash .zsh .sql .toml .md .markdown .rst .tex .bib .properties .env "
+     ".gitignore .dockerfile .makefile .cmake .gradle .lua .php .rb .go .rs .java .kt .c .h .cpp "
+     ".hpp .cs .swift .m .r", "text"),
+    (".rmd .qmd .ipynb .rds .rda .rdata .do .sas .sav .dta .sas7bdat .rproj", "code"),
+    (".png .jpg .jpeg .gif .bmp .webp .ico .tif .tiff .svg .psd .ai .eps .heic .heif .avif .raw "
+     ".cr2 .nef .arw .dng .jfif .jxl", "image"),
+    (".mp4 .mkv .avi .mov .wmv .flv .webm .m4v .mpg .mpeg .ts .m2ts .3gp .rmvb .mp3 .wav .flac "
+     ".aac .m4a .ogg .opus .wma .aiff .srt .ass .vtt .lrc", "media"),
+    (".zip .rar .7z .tar .gz .bz2 .xz .tgz .tbz2 .cab .iso .img .zst .lz4 .jar .war", "archive"),
+    (".pdf .djvu .djv .epub .mobi .azw3 .caj .kdh .nh .pdg .xps", "pdf"),
+    (".feather .parquet .h5 .hdf5 .nc .nc4 .mat .fits .bam .sam .vcf .bed .gtf .gff .fastq .fasta "
+     ".fa .bcf .bw .bigwig", "data"),
+    (".ttf .otf .ttc .woff .woff2 .fon", "text"),
+    (".dwg .dxf .step .stp .igs .iges .stl .obj .fbx .3ds .blend .skp", "image"),
 ):
     for _e in _exts.split():
         EXT_CATEGORY[_e] = _cat
@@ -337,6 +346,97 @@ def handlers_for(ext: str) -> list[dict]:
     return rows[:12]
 
 
+def _write_default(hive, path: str, value: str) -> bool:
+    try:
+        winreg = _reg()
+        with winreg.CreateKeyEx(hive, path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "", 0, winreg.REG_SZ, value)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def set_default(ext: str, exe: str) -> tuple[bool, str]:
+    r"""把某个程序设为这类文件的默认打开方式（写在 HKCU，可撤销）。
+
+    写的是 `HKCU\Software\Classes\.ext` 的默认值 + OpenWithProgids。
+    如果系统里已经用「始终」固定过（UserChoice 带哈希，微软不让改），这里写了也不生效，
+    返回的第二项会说明，界面上再引导去「默认应用」设置。
+    """
+    winreg = _reg()
+    ext = (ext or "").lower()
+    if not ext.startswith("."):
+        ext = "." + ext
+    if not ext or not os.path.isfile(exe):
+        return False, "路径不对"
+
+    base = os.path.basename(exe)
+    progid = ""
+    # ① 已有 progid 指向这个 exe 就复用
+    for candidate in _progids_for(ext):
+        command = _read(winreg.HKEY_CLASSES_ROOT, f"{candidate}\\shell\\open\\command")
+        if os.path.normcase(_exe_from_command(command)) == os.path.normcase(exe):
+            progid = candidate
+            break
+    # ② 没有就登记一个 Applications\<exe> 的 progid
+    if not progid:
+        progid = f"Applications\\{base}"
+        _write_default(
+            winreg.HKEY_CURRENT_USER,
+            f"Software\\Classes\\Applications\\{base}\\shell\\open\\command",
+            f'"{exe}" "%1"',
+        )
+    # ③ 写扩展名的默认值 + 打开方式候选
+    ok = _write_default(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{ext}", progid)
+    try:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            f"Software\\Classes\\{ext}\\OpenWithProgids",
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as key:
+            winreg.SetValueEx(key, progid, 0, winreg.REG_NONE, b"")
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # 关联变了，刷新图标
+    except Exception:  # noqa: BLE001
+        pass
+
+    if not ok:
+        return False, "写注册表被拦了"
+    return True, "已设为默认（HKCU）；如果系统里用「始终」固定过，请到默认应用里改"
+
+
+def _progids_for(ext: str) -> list[str]:
+    winreg = _reg()
+    out: list[str] = []
+    for hive, path in (
+        (winreg.HKEY_CLASSES_ROOT, f"{ext}\\OpenWithProgids"),
+        (
+            winreg.HKEY_CURRENT_USER,
+            r"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts"
+            + f"\\{ext}\\OpenWithProgids",
+        ),
+    ):
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                index = 0
+                while True:
+                    try:
+                        name, _value, _kind = winreg.EnumValue(key, index)
+                    except OSError:
+                        break
+                    index += 1
+                    out.append(name)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def launch(exe: str, path: str) -> bool:
     """用指定程序打开某个文件。"""
     try:
@@ -389,7 +489,17 @@ class OpenWithDialog(QDialog):
             placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
             self.list.addItem(placeholder)
 
+        self.default_check = QCheckBox("同时设为这类文件的默认打开方式（写 HKCU，可撤销）", self)
+        self.default_check.setToolTip(
+            "勾上以后，选中的程序会成为 .ext 的默认程序。\n"
+            "如果系统里已经用「始终」固定过，Windows 不允许改，需要到默认应用里手动设。"
+        )
+        layout.addWidget(self.default_check)
+
         foot = QHBoxLayout()
+        self.settings_btn = QPushButton("默认应用设置…", self)
+        self.settings_btn.setToolTip("打开 Windows 的默认应用设置（UserChoice 只能在那里改）")
+        self.settings_btn.clicked.connect(self._open_settings)
         self.browse_btn = QPushButton("浏览其他程序…", self)
         self.browse_btn.clicked.connect(self._browse)
         self.shell_btn = QPushButton("用系统的选择框…", self)
@@ -401,6 +511,7 @@ class OpenWithDialog(QDialog):
         cancel = QPushButton("取消", self)
         cancel.clicked.connect(self.reject)
         foot.addWidget(self.browse_btn)
+        foot.addWidget(self.settings_btn)
         foot.addWidget(self.shell_btn)
         foot.addStretch(1)
         foot.addWidget(self.ok_btn)
@@ -415,7 +526,22 @@ class OpenWithDialog(QDialog):
         exe = item.data(Qt.ItemDataRole.UserRole)
         if exe:
             self.chosen = exe
+            self._apply_default(exe)
             self.accept()
+
+    def _open_settings(self) -> None:
+        try:
+            os.startfile("ms-settings:defaultapps")   # noqa: S606
+        except Exception:  # noqa: BLE001
+            QMessageBox.information(self, "默认应用", "请手动打开：设置 → 应用 → 默认应用")
+
+    def _apply_default(self, exe: str) -> None:
+        if not self.default_check.isChecked():
+            return
+        ext = os.path.splitext(self.path)[1].lower()
+        ok, message = set_default(ext, exe)
+        if not ok:
+            QMessageBox.warning(self, "设为默认", message)
 
     def _browse(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
