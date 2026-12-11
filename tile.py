@@ -22,8 +22,10 @@ import shellops
 from fileops import format_size, selected_summary
 from pathbar import PathBar
 from PySide6.QtCore import (
+    QEvent,
     QItemSelectionModel,
     QModelIndex,
+    QObject,
     QPoint,
     QSize,
     QSortFilterProxyModel,
@@ -31,7 +33,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QCursor
 from PySide6.QtWidgets import (
     QListView,
     QAbstractItemView,
@@ -41,6 +43,7 @@ from PySide6.QtWidgets import (
     QFileSystemModel,
     QFrame,
     QHeaderView,
+    QToolTip,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -96,6 +99,45 @@ def normalize_dir(path: str) -> str:
 def dir_display_name(path: str) -> str:
     p = Path(path)
     return p.name or p.anchor.rstrip("\\/") or path
+
+
+class _HoverTip(QObject):
+    """鼠标停 0.2 秒就弹出完整文件名。Qt 默认要 0.7 秒，太慢。"""
+
+    DELAY_MS = 200
+
+    def __init__(self, tile, view) -> None:
+        super().__init__(tile)
+        self.tile = tile
+        self.view = view
+        self._index = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.DELAY_MS)
+        self._timer.timeout.connect(self._show)
+        view.viewport().installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind == QEvent.Type.MouseMove:
+            index = self.view.indexAt(event.position().toPoint())
+            if index != self._index:
+                self._index = index
+                QToolTip.hideText()
+                if index.isValid():
+                    self._timer.start()
+        elif kind in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
+            self._timer.stop()
+            QToolTip.hideText()
+            self._index = None
+        return False
+
+    def _show(self) -> None:
+        if self._index is None or not self._index.isValid():
+            return
+        text = self.tile._proxy.data(self._index, Qt.ItemDataRole.ToolTipRole)
+        if text:
+            QToolTip.showText(QCursor.pos(), text, self.view)
 
 
 class FileSortProxy(QSortFilterProxyModel):
@@ -459,6 +501,7 @@ class FolderTile(QFrame):
         self.view.clicked.connect(lambda _idx: self.activated.emit(self))
         self.view.selectionModel().selectionChanged.connect(self._update_status)
         self._preview = PreviewController(self)
+        self._hover_tip = _HoverTip(self, self.view)
         self._size_worker: SizeWorker | None = None
         self._size_total = 0
         self._size_timer = QTimer(self)
@@ -511,6 +554,7 @@ class FolderTile(QFrame):
         self.grid_view.customContextMenuRequested.connect(self._show_item_menu)
         self.grid_view.selectionModel().selectionChanged.connect(self._update_status)
         self._preview_grid = PreviewController(self, view=self.grid_view)
+        self._hover_tip_grid = _HoverTip(self, self.grid_view)
 
         self._stack_host = QWidget(self)
         self._stack = QStackedLayout(self._stack_host)
@@ -603,6 +647,9 @@ class FolderTile(QFrame):
         super().resizeEvent(event)
         if getattr(self, "_note", ""):
             self.set_note(self._note)
+        # 卡片宽度变了，底栏里省略的长度也要跟着重算
+        if hasattr(self, "status_label"):
+            self._update_status()
 
     def _emit_close(self) -> None:
         self.closeRequested.emit(self)
@@ -1275,18 +1322,23 @@ class FolderTile(QFrame):
             text += f" · {prefix}{human_size(self._size_total)}"
         if selected:
             _count, size = selected_summary(selected)
+            tail = f" · 已选 {len(selected)} 项 · {format_size(size)}"
             if len(selected) == 1:
-                # 只选了一个就把名字放最前面；太长就中间省略（头尾都留着，比列里截断有用）
+                # 只选了一个就把名字放最前面；按「统计文字占多少」精确算剩余宽度，
+                # 后面的数字永远完整显示，名字中间省略
                 full = os.path.basename(selected[0]) or selected[0]
                 metrics = self.status_label.fontMetrics()
-                room = max(80, int(max(120, self.status_label.width()) * 0.62))
+                sep = " · "
+                # 留 10px 余量：省略号本身也占宽度，算太紧会正好差几个像素溢出
+                room = max(60, self.status_label.width()
+                           - metrics.horizontalAdvance(text + tail + sep) - 10)
                 name = metrics.elidedText(full, Qt.TextElideMode.ElideMiddle, room)
                 self.status_label.setToolTip(full)
-                text = f"{name} · " + text
+                text = f"{name}{sep}" + text + tail
             else:
                 self.status_label.setToolTip("")
-            text += f" · 已选 {len(selected)} 项 · {format_size(size)}"
-        if len(selected) != 1:
+                text += tail
+        else:
             self.status_label.setToolTip("")
         self.status_label.setText(text)
 
