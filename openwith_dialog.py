@@ -54,14 +54,29 @@ def _exe_from_command(command: str) -> str:
     return text.split(" ")[0]
 
 
+# App Paths 里没有、但几乎每台机器都在的老位置
+KNOWN_PATHS = {
+    "wmplayer.exe": r"\Windows Media Player\wmplayer.exe",
+    "mspaint.exe": r"\System32\mspaint.exe",
+    "notepad.exe": r"\System32\notepad.exe",
+}
+
+
 def _app_path(exe_name: str) -> str:
-    """按文件名在 App Paths 里找完整路径。"""
+    """按文件名在 App Paths 里找完整路径，找不到再试几个老位置。"""
     winreg = _reg()
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
         path = _read(hive, f"{base}\\{exe_name}", "")
         if path and os.path.isfile(path):
             return path
+    suffix = KNOWN_PATHS.get(exe_name.lower())
+    if suffix:
+        for root in (os.environ.get("ProgramFiles", ""), os.environ.get("SystemRoot", "")):
+            if root:
+                candidate = root + suffix
+                if os.path.isfile(candidate):
+                    return candidate
     return ""
 
 
@@ -117,6 +132,40 @@ def _app_name(exe: str) -> str:
             if name:
                 return name
     return os.path.splitext(base)[0]
+
+
+# 注册表里查不到（或太少）时，按类别补几个「装了的」常用程序
+CATEGORY_APPS = {
+    "office-doc": ["WINWORD.EXE", "wps.exe"],
+    "office-sheet": ["EXCEL.EXE", "et.exe", "wps.exe"],
+    "office-slide": ["POWERPNT.EXE", "wpp.exe", "wps.exe"],
+    "office": ["WINWORD.EXE", "EXCEL.EXE", "POWERPNT.EXE", "wps.exe", "et.exe", "wpp.exe"],
+    "text": ["notepad.exe", "Code.exe", "notepad++.exe", "sublime_text.exe", "wps.exe"],
+    "code": ["Code.exe", "rstudio.exe", "notepad++.exe", "sublime_text.exe", "notepad.exe"],
+    "image": ["mspaint.exe", "Photoshop.exe", "Illustrator.exe", "photolaunch.exe"],
+    "media": ["vlc.exe", "PotPlayerMini64.exe", "mpc-hc64.exe", "wmplayer.exe"],
+    "archive": ["WinRAR.exe", "7zFM.exe", "Bandizip.exe", "WinZip64.exe"],
+    "pdf": ["Acrobat.exe", "AcroRd32.exe", "msedge.exe", "SumatraPDF.exe"],
+    "data": ["rstudio.exe", "Code.exe", "notepad.exe"],
+}
+
+EXT_CATEGORY = {}
+for _exts, _cat in (
+    (".doc .docx .docm .dot .dotx .rtf .odt .wps", "office-doc"),
+    (".xls .xlsx .xlsm .xlt .xltx .csv .tsv .ods .et", "office-sheet"),
+    (".ppt .pptx .pptm .pot .potx .pps .ppsx .odp .wpp", "office-slide"),
+    (".one .vsd .vsdx .mpp .pub", "office"),
+    (".txt .log .ini .cfg .conf .json .yml .yaml .xml .html .htm .css .js .ts .py .ps1 .bat .cmd "
+     ".sh .sql .toml .md .markdown", "text"),
+    (".r .rmd .qmd .ipynb .rds .rda .rdata .do .sas .sav .dta", "code"),
+    (".png .jpg .jpeg .gif .bmp .webp .ico .tif .tiff .svg .psd .ai .heic .raw .cr2 .nef", "image"),
+    (".mp4 .mkv .avi .mov .wmv .flv .webm .m4v .mp3 .wav .flac .aac .m4a .ogg .wma .srt .ass", "media"),
+    (".zip .rar .7z .tar .gz .bz2 .xz .tgz .cab .iso", "archive"),
+    (".pdf .djvu .epub .mobi", "pdf"),
+    (".sav .dta .sas7bdat .feather .parquet .h5 .hdf5 .nc .mat", "data"),
+):
+    for _e in _exts.split():
+        EXT_CATEGORY[_e] = _cat
 
 
 def _default_progid(ext: str) -> str:
@@ -276,14 +325,16 @@ def handlers_for(ext: str) -> list[dict]:
             found[key]["default"] = True
 
     rows = list(found.values())
-    rows.sort(key=lambda row: (not row.get("default"), row["name"].lower()))
-    if not rows:
-        # 这类文件没有登记过任何程序：给几个装了的常用程序，总比空列表强
-        for exe_name in ("notepad.exe", "Code.exe", "vlc.exe", "msedge.exe"):
+    # 再按扩展名类别补几个「装了的」常用程序：注册表常常漏掉 Office / RStudio 这类
+    for exe_name in CATEGORY_APPS.get(EXT_CATEGORY.get(ext, ""), []):
+        add(_app_path(exe_name))
+    if not found:
+        for exe_name in ("notepad.exe", "Code.exe", "msedge.exe"):
             add(_app_path(exe_name))
-        rows = list(found.values())
-        rows.sort(key=lambda row: row["name"].lower())
-    return rows
+
+    rows = list(found.values())
+    rows.sort(key=lambda row: (not row.get("default"), row["name"].lower()))
+    return rows[:12]
 
 
 def launch(exe: str, path: str) -> bool:
