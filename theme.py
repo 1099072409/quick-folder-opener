@@ -88,7 +88,7 @@ QFrame#TabItem[active="true"] {
     border-bottom: 2px solid #4cc2ff;
 }
 QLabel#TabTitle { color: #a9a9a9; }
-QFrame#TabItem:hover QLabel#TabTitle { color: #e2e2e2; }
+/* 悬停只换背景，不动文字颜色——否则鼠标一过，名字就比激活的那个还白 */
 QFrame#TabItem[active="true"] QLabel#TabTitle { color: #ffffff; }
 
 QToolButton#TabClose {

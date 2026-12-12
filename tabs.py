@@ -101,9 +101,13 @@ class TabItem(QFrame):
         if self.property("active") == active:
             return
         self.setProperty("active", active)
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.update()
+        # 子控件要单独 repolish：动态属性改了，父控件的 polish 不会重算
+        # `QFrame#TabItem[active="true"] QLabel#TabTitle` 这种后代选择器，
+        # 结果就是激活标签的名字一直是灰的（反而悬停的那个变白）
+        for widget in (self, self.icon, self.title, self.close_btn):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
