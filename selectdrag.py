@@ -51,6 +51,15 @@ class SelectDragFilter(QObject):
                 self._held = True
                 if self._press_index is not None and self._press_index.isValid():
                     self._hold_timer.start()   # 按住不放 1 秒 → 拖动
+                try:
+                    import dnd
+
+                    dnd._log(
+                        f"press row={self._press_index.row() if self._press_index and self._press_index.isValid() else -1} "
+                        f"on_selected={self._on_selected}"
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return False
 
         if etype == QEvent.Type.MouseMove:

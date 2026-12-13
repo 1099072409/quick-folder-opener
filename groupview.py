@@ -18,8 +18,8 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QMimeData, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDrag, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -157,6 +157,33 @@ def build_groups(entries: list[dict], mode: str) -> list[tuple[str, list[dict]]]
     return groups
 
 
+class _DragTree(QTreeWidget):
+    """分组视图的树：拖出去要带上文件 URL。
+
+    QTreeWidget 默认的 mimeData 只有内部 model 数据，拖到别的卡片 / 资源管理器
+    什么都不会发生，所以这里自己拼 QMimeData。
+    """
+
+    def mimeData(self, items):  # noqa: N802
+        paths = [
+            item.data(0, Qt.ItemDataRole.UserRole)
+            for item in items
+            if item.data(0, Qt.ItemDataRole.UserRole)
+        ]
+        mime = QMimeData()
+        if paths:
+            mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        return mime
+
+    def startDrag(self, actions) -> None:  # noqa: N802
+        mime = self.mimeData(self.selectedItems())
+        if not mime.hasUrls():
+            return
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
+
+
 class GroupView(QWidget):
     openPath = Signal(str)
     newGroupRequested = Signal(str)
@@ -189,7 +216,10 @@ class GroupView(QWidget):
         bar_layout.addWidget(self.summary)
         layout.addWidget(bar)
 
-        self.tree = QTreeWidget(self)
+        self.tree = _DragTree(self)
+        self.tree.setDragEnabled(True)
+        self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.tree.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.tree.setObjectName("GroupTree")
         self.tree.setColumnCount(3)
         self.tree.setHeaderLabels(["名称", "大小", "修改时间"])
