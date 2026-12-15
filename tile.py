@@ -311,6 +311,10 @@ class FolderTile(QFrame):
         self._proxy.set_sort(sort_key, sort_desc)
         self._history: list[str] = [self.root_path]
         self._hist_index = 0
+        # 每个目录上次滚到哪：返回 / 前进时滚回原位，而不是每次都回到顶部
+        self._hist_scroll: dict[str, int] = {}
+        self._pending_scroll: tuple[str, int, int] | None = None
+        self._scroll_timer: QTimer | None = None
         self._up_child = ""      # 刚「上一级」上来的那个子目录，给「前进」用
         self.view_mode = (
             view_mode if view_mode in ("list", "details", "grid", "group") else "list"
@@ -982,6 +986,9 @@ class FolderTile(QFrame):
             self.notice.emit(f"目录不在了：{target}")
             return False
         previous = self.current_path
+        if previous and os.path.normcase(previous) != os.path.normcase(target):
+            # 离开前先把当前位置记下来
+            self._hist_scroll[os.path.normcase(previous)] = self._scroll_bar().value()
         self._up_child = ""      # 任何主动跳转都清掉「上一级」的来路
         index = self._model.index(target)
         if not index.isValid():
@@ -998,7 +1005,7 @@ class FolderTile(QFrame):
         self.view.setRootIndex(self._proxy.mapFromSource(index))
         if hasattr(self, "grid_view"):
             self.grid_view.setRootIndex(self._proxy.mapFromSource(index))
-        self.view.scrollToTop()
+        self._restore_scroll_for(target)
         QTimer.singleShot(260, self._restore_columns)
         self._size_total = 0
         self.schedule_size_scan()
@@ -1018,6 +1025,55 @@ class FolderTile(QFrame):
         if emit:
             self.activated.emit(self)
         return True
+
+    def _scroll_bar(self):
+        """当前可见那个视图的纵向滚动条。"""
+        if getattr(self, "view_mode", "list") == "grid" and hasattr(self, "grid_view"):
+            return self.grid_view.verticalScrollBar()
+        return self.view.verticalScrollBar()
+
+    def _restore_scroll_for(self, target: str) -> None:
+        """滚回这个目录上次的位置。
+
+        模型是异步加载的：刚 setRootIndex 时滚动条范围还是 0，所以得等它长到够大再设值，
+        否则设了也会被夹成 0（看起来就是「每次都回到顶部」）。
+        """
+        key = os.path.normcase(target)
+        saved = self._hist_scroll.get(key, 0)
+        if saved <= 0:
+            self._pending_scroll = None
+            if self._scroll_timer is not None:
+                self._scroll_timer.stop()
+            self._scroll_bar().setValue(0)
+            return
+        self._pending_scroll = (key, saved, 0)
+        if self._scroll_timer is None:
+            timer = QTimer(self)
+            timer.setInterval(60)
+            timer.timeout.connect(self._tick_scroll)
+            self._scroll_timer = timer
+        self._scroll_timer.start()
+
+    def _tick_scroll(self) -> None:
+        pending = self._pending_scroll
+        if pending is None:
+            if self._scroll_timer is not None:
+                self._scroll_timer.stop()
+            return
+        key, saved, tries = pending
+        if os.path.normcase(self.current_path) != key:
+            self._pending_scroll = None
+            if self._scroll_timer is not None:
+                self._scroll_timer.stop()
+            return
+        bar = self._scroll_bar()
+        if bar.maximum() >= saved or tries >= 25:
+            bar.setValue(min(saved, bar.maximum()))
+            self._pending_scroll = None
+            if self._scroll_timer is not None:
+                self._scroll_timer.stop()
+            return
+        self._pending_scroll = (key, saved, tries + 1)
 
     def go_back(self) -> None:
         """回退一步。跳不过去的条目直接从历史里剔掉，别让按钮一直亮着。"""
