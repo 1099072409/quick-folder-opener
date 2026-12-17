@@ -46,6 +46,10 @@ FIT_WIDTH, FIT_HEIGHT = 760, 520
 DEFAULT_SCALE = 2.0   # 默认放大到 2 倍，设置里可调
 CHECKER = 14          # 透明图片底下的棋盘格边长
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.2, 8.0, 1.15
+# Qt 默认只让 QImageReader 分配 256MB，13000×13000 这种大图直接读失败。
+# 放宽到 2GB；再大的（>16 亿像素）就别硬解了，交给系统缩略图。
+ALLOCATION_LIMIT_MB = 2048
+DIRECT_DECODE_PIXELS = 400_000_000
 
 
 class _ImageLabel(QLabel):
@@ -243,11 +247,17 @@ class PreviewPopup(QWidget):
             self._show_pixmap(self._folder_pixmap(), zoomable=False)
         elif ext in IMAGE_EXTS:
             pixmap = self._load_image(path)
+            if pixmap is None:
+                # 自己解不了（太大 / 格式怪）：退一步问系统要缩略图
+                pixmap = shellthumb.shell_thumbnail(path, 1600)
             if pixmap is not None:
-                self._set_meta(f"{pixmap.width()}×{pixmap.height()} · {_human(size)} · {mtime}")
+                # 显示的是缩过的图，尺寸要写原图大小
+                orig = getattr(self, "_orig_size", None)
+                dims = f"{orig.width()}×{orig.height()}" if orig else f"{pixmap.width()}×{pixmap.height()}"
+                self._set_meta(f"{dims} · {_human(size)} · {mtime}")
                 self._show_pixmap(pixmap)
             else:
-                self._set_meta(f"图片读取失败 · {_human(size)}")
+                self._set_meta(f"图片太大或读不了 · {_human(size)} · {mtime}")
         elif ext == ".pdf":
             pages = pdfthumb.page_count(path)
             box = self.screen_box()
@@ -547,9 +557,16 @@ class PreviewPopup(QWidget):
         return super().eventFilter(obj, event)
 
     def _load_image(self, path: str) -> QPixmap | None:
+        try:
+            QImageReader.setAllocationLimit(ALLOCATION_LIMIT_MB)
+        except Exception:  # noqa: BLE001
+            pass
         reader = QImageReader(path)
         reader.setAutoTransform(True)
         size = reader.size()
+        self._orig_size = size if size.isValid() else None
+        if size.isValid() and size.width() * size.height() > DIRECT_DECODE_PIXELS:
+            return None   # 太大，交给系统缩略图，别把内存吃爆
         box_w, box_h = self.fit_box()
         dpr = float(self.devicePixelRatioF() or 1.0)
         limit_w, limit_h = max(2000, box_w * 2) * dpr, max(1600, box_h * 2) * dpr
